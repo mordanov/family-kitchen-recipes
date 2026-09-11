@@ -1,7 +1,11 @@
+import asyncio
 import logging
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 import os
 
 logging.basicConfig(
@@ -13,8 +17,20 @@ logging.basicConfig(
 from app.api import auth, recipes, menus, settings as settings_router, warehouse, members, directories
 from app.database import engine
 from app import models
+from app.services import search as search_svc
 
-app = FastAPI(title="Family Recipes", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    search_svc.setup_index()
+    async with AsyncSession(engine) as session:
+        result = await session.execute(select(models.Recipe))
+        all_recipes = result.scalars().all()
+    await asyncio.to_thread(search_svc.bg_reindex_all, all_recipes)
+    yield
+
+
+app = FastAPI(title="Family Recipes", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

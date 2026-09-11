@@ -11,7 +11,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import func, select, text
+from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 import aiofiles
 
@@ -20,6 +20,7 @@ from app.models import Recipe, RecipeCategory, CookingMethodDirectory, FamilyMem
 from app.schemas import RecipeOut, RecipeMemberFeedbackOut, RecipeCreate
 from app.auth import get_current_user
 from app.services.kbju import calculate_kbju
+from app.services import search as search_svc
 
 router = APIRouter()
 UPLOAD_DIR = "/app/uploads"
@@ -243,15 +244,15 @@ async def list_recipes(
     search: Optional[str] = None,
 ):
     if search:
-        query = (
-            select(Recipe)
-            .where(text("search_vector @@ plainto_tsquery('russian', :q)").bindparams(q=search))
-            .order_by(text("ts_rank(search_vector, plainto_tsquery('russian', :q)) DESC").bindparams(q=search))
-        )
+        ids = await search_svc.search_recipes(search)
+        if not ids:
+            return []
+        id_order = {rid: pos for pos, rid in enumerate(ids)}
+        result = await db.execute(select(Recipe).where(Recipe.id.in_(ids)))
+        recipes = sorted(result.scalars().all(), key=lambda r: id_order.get(r.id, len(ids)))
     else:
-        query = select(Recipe).order_by(Recipe.updated_at.desc())
-    result = await db.execute(query)
-    recipes = result.scalars().all()
+        result = await db.execute(select(Recipe).order_by(Recipe.updated_at.desc()))
+        recipes = result.scalars().all()
     feedback_by_recipe = await _collect_feedback_by_recipe(db)
     return [_build_recipe_out(recipe, feedback_by_recipe) for recipe in recipes]
 
@@ -336,6 +337,7 @@ async def create_recipe(
 
     from app.config import settings
     background_tasks.add_task(run_kbju_calculation, recipe_obj.id, settings.DATABASE_URL)
+    background_tasks.add_task(search_svc.bg_index_recipe, recipe_obj.id, recipe_obj.title, recipe_obj.ingredients or "", recipe_obj.recipe or "")
 
     return _build_recipe_out(recipe_obj, {})
 
@@ -559,13 +561,14 @@ async def update_recipe(
 
     from app.config import settings
     background_tasks.add_task(run_kbju_calculation, db_recipe.id, settings.DATABASE_URL)
+    background_tasks.add_task(search_svc.bg_index_recipe, db_recipe.id, db_recipe.title, db_recipe.ingredients or "", db_recipe.recipe or "")
 
     feedback_by_recipe = await _collect_feedback_by_recipe(db)
     return _build_recipe_out(db_recipe, feedback_by_recipe)
 
 
 @router.delete("/{recipe_id}")
-async def delete_recipe(recipe_id: int, db: AsyncSession = Depends(get_db), _=Depends(get_current_user)):
+async def delete_recipe(recipe_id: int, background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_db), _=Depends(get_current_user)):
     result = await db.execute(select(Recipe).where(Recipe.id == recipe_id))
     recipe = result.scalar_one_or_none()
     if not recipe:
@@ -577,6 +580,7 @@ async def delete_recipe(recipe_id: int, db: AsyncSession = Depends(get_db), _=De
     _remove_additional_material_file(recipe.additional_material_path)
     await db.delete(recipe)
     await db.commit()
+    background_tasks.add_task(search_svc.bg_delete_recipe, recipe_id)
     return {"ok": True}
 
 

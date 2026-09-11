@@ -17,6 +17,16 @@ services:
       retries: 5
     restart: unless-stopped
 
+  meilisearch:
+    image: getmeili/meilisearch:v1.10
+    container_name: recipes_meilisearch
+    environment:
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-changeme-in-production}
+      MEILI_NO_ANALYTICS: "true"
+    volumes:
+      - meilisearch_data:/meili_data
+    restart: unless-stopped
+
   backend:
     build:
       context: ./backend
@@ -31,12 +41,16 @@ services:
       USER1_PASSWORD: ${USER1_PASSWORD}
       USER2_NAME: ${USER2_NAME}
       USER2_PASSWORD: ${USER2_PASSWORD}
+      MEILISEARCH_URL: http://meilisearch:7700
+      MEILISEARCH_KEY: ${MEILI_MASTER_KEY:-changeme-in-production}
     volumes:
       - uploads_data:/app/uploads
       - documents_data:/app/documents
     depends_on:
       db:
         condition: service_healthy
+      meilisearch:
+        condition: service_started
     restart: unless-stopped
 
   frontend:
@@ -53,3 +67,4 @@ volumes:
   postgres_data:
   uploads_data:
   documents_data:
+  meilisearch_data:
