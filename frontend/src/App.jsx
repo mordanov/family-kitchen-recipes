@@ -7,14 +7,10 @@ import { MembersPage } from './pages/MembersPage'
 import { MenuPage } from './pages/MenuPage'
 import { RecipesPage } from './pages/RecipesPage'
 import { SettingsPage } from './pages/SettingsPage'
-import { ShoppingPage } from './pages/ShoppingPage'
-import { WarehousePage } from './pages/WarehousePage'
 
 const NAV_ITEMS = [
   { key: 'recipes', icon: '🍽️', label: 'Рецепты' },
   { key: 'menu', icon: '📅', label: 'Меню' },
-  { key: 'shopping', icon: '🛒', label: 'Список покупок' },
-  { key: 'warehouse', icon: '🏪', label: 'Склад' },
   { key: 'members', icon: '👨‍👩‍👧', label: 'Семья' },
   { key: 'settings', icon: '⚙️', label: 'Настройки' },
   { key: 'history', icon: '📚', label: 'История меню' },
@@ -147,8 +143,6 @@ export default function App() {
           <main className="main-content">
             <RecipesPage active={page === 'recipes'} toast={toast} />
             <MenuPage active={page === 'menu'} toast={toast} quickActions={quickActions} setQuickActions={setQuickActions} />
-            <ShoppingPage active={page === 'shopping'} toast={toast} navigate={setPage} />
-            <WarehousePage active={page === 'warehouse'} toast={toast} />
             <MembersPage active={page === 'members'} toast={toast} />
             <SettingsPage active={page === 'settings'} toast={toast} quickConfirmDisabled={quickConfirmDisabled} setQuickConfirmDisabled={setQuickConfirmDisabled} />
             <HistoryPage active={page === 'history'} toast={toast} />

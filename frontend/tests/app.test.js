@@ -9,9 +9,7 @@ async function loadApp({ login = vi.fn(), me = vi.fn() } = {}) {
   const pageLoads = {
     recipes: vi.fn(),
     menu: vi.fn(),
-    shopping: vi.fn(),
     history: vi.fn(),
-    warehouse: vi.fn(),
     members: vi.fn(),
     settings: vi.fn(),
   }
@@ -32,9 +30,7 @@ async function loadApp({ login = vi.fn(), me = vi.fn() } = {}) {
   }))
   vi.doMock('../src/pages/RecipesPage.jsx', () => ({ RecipesPage: makePage('recipes', 'recipes') }))
   vi.doMock('../src/pages/MenuPage.jsx', () => ({ MenuPage: makePage('menu', 'menu') }))
-  vi.doMock('../src/pages/ShoppingPage.jsx', () => ({ ShoppingPage: makePage('shopping', 'shopping') }))
   vi.doMock('../src/pages/HistoryPage.jsx', () => ({ HistoryPage: makePage('history', 'history') }))
-  vi.doMock('../src/pages/WarehousePage.jsx', () => ({ WarehousePage: makePage('warehouse', 'warehouse') }))
   vi.doMock('../src/pages/MembersPage.jsx', () => ({ MembersPage: makePage('members', 'members') }))
   vi.doMock('../src/pages/SettingsPage.jsx', () => ({ SettingsPage: makePage('settings', 'settings') }))
 
@@ -73,18 +69,20 @@ describe('App', () => {
     expect(document.querySelector('.nav-item.active').textContent).toContain('Рецепты')
   })
 
-  it('activates the requested page and triggers its loader on navigation', async () => {
+  it('hides removed sections while keeping menu navigation available', async () => {
     localStorage.setItem('token', 'stored-token')
     const me = vi.fn().mockResolvedValue({ username: 'chef' })
     const { pageLoads } = await loadApp({ me })
     await flushMicrotasks()
 
-    const shoppingButton = Array.from(document.querySelectorAll('.nav-item')).find((button) => button.textContent.includes('Список покупок'))
-    await click(shoppingButton)
+    const buttons = Array.from(document.querySelectorAll('.nav-item'))
+    expect(buttons.some((button) => button.textContent.includes('Список покупок'))).toBe(false)
+    expect(buttons.some((button) => button.textContent.includes('Склад'))).toBe(false)
+    await click(buttons.find((button) => button.textContent.includes('Меню')))
     await flushMicrotasks()
 
-    expect(document.querySelector('.nav-item.active').textContent).toContain('Список покупок')
-    expect(pageLoads.shopping).toHaveBeenCalled()
+    expect(document.querySelector('.nav-item.active').textContent).toContain('Меню')
+    expect(pageLoads.menu).toHaveBeenCalled()
     expect(pageLoads.recipes).toHaveBeenCalled()
   })
 })

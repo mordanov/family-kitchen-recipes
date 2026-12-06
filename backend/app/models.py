@@ -1,6 +1,6 @@
-from sqlalchemy import Column, Integer, String, Text, Float, Boolean, DateTime, Date, ForeignKey, Enum as SAEnum, Table, JSON
+from sqlalchemy import Column, Integer, String, Text, Float, Boolean, DateTime, Date, ForeignKey, Enum as SAEnum, Table
 from sqlalchemy.orm import relationship
-from datetime import datetime, date, UTC
+from datetime import datetime, UTC
 import enum
 
 # Корректное определение utcnow
@@ -39,40 +39,6 @@ recipe_categories_association = Table(
 )
 
 
-class CookingMethod(str, enum.Enum):
-    boiling = "boiling"
-    frying = "frying"
-    dry_frying = "dry_frying"
-    stewing = "stewing"
-    air_fryer = "air_fryer"
-    baking = "baking"
-    raw = "raw"
-    other = "other"
-    sous_vide = "sous_vide"
-    grill = "grill"
-
-
-ALLOWED_RECIPE_CATEGORIES = (
-    "суп",
-    "мясо",
-    "курица",
-    "рыба",
-    "завтрак",
-    "закуска",
-    "салат",
-    "гарнир",
-    "морепродукты",
-    "субпродукты",
-    "высокобелковые продукты",
-    "напитки",
-    "вафли",
-    "соус",
-    "сладкий соус",
-)
-
-DEFAULT_RECIPE_CATEGORY = "закуска"
-
-
 class User(Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True)
@@ -85,7 +51,6 @@ class Recipe(Base):
     __tablename__ = "recipes"
     id = Column(Integer, primary_key=True)
     title = Column(String(200), nullable=False)
-    # categories = Column(JSON, nullable=False, default=lambda: [DEFAULT_RECIPE_CATEGORY])
     categories = relationship(
         "RecipeCategory",
         secondary=recipe_categories_association,
@@ -95,7 +60,6 @@ class Recipe(Base):
     ingredients = Column(Text, nullable=False, default="")
     recipe = Column(Text, nullable=True)
     shopping_list = Column(Text, nullable=False, default="")
-    # cooking_method = Column(SAEnum(CookingMethod), nullable=False, default=CookingMethod.boiling)
     cooking_method_id = Column(Integer, ForeignKey("cooking_methods.id"), nullable=True)
     cooking_method = relationship("CookingMethodDirectory", lazy="joined")
     servings = Column(Integer, nullable=False, default=4)
@@ -167,40 +131,6 @@ class MenuItemMember(Base):
 
     menu_item = relationship("MenuItem", back_populates="member_assignments")
     member = relationship("FamilyMember")
-    recipe = relationship("Recipe")
-
-
-class StockItem(Base):
-    """В наличии — продукты в холодильнике/кладовой"""
-    __tablename__ = "stock_items"
-    id = Column(Integer, primary_key=True)
-    name = Column(String(200), nullable=False)
-    quantity = Column(String(100), nullable=False, default="")  # "400 г", "5 шт", "3 кг"
-    added_on = Column(Date, nullable=False, default=date.today)
-    created_at = Column(DateTime, default=utcnow)
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
-
-
-class ReceiptDraft(Base):
-    """Черновик чека — ожидает редактирования перед добавлением на склад"""
-    __tablename__ = "receipt_drafts"
-    id = Column(Integer, primary_key=True)
-    ocr_text = Column(Text, nullable=True)
-    items = Column(JSON, nullable=False, default=list)  # List[{name: str, quantity: str}]
-    created_at = Column(DateTime, default=utcnow)
-
-
-class PreparedDish(Base):
-    """Заготовки — приготовленные блюда в холодильнике/морозильнике"""
-    __tablename__ = "prepared_dishes"
-    id = Column(Integer, primary_key=True)
-    recipe_id = Column(Integer, ForeignKey("recipes.id", ondelete="CASCADE"), nullable=False)
-    servings = Column(Float, nullable=False, default=1.0)  # количество порций в наличии
-    note = Column(String(500), nullable=True)
-    added_on = Column(Date, nullable=False, default=date.today)
-    created_at = Column(DateTime, default=utcnow)
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
-
     recipe = relationship("Recipe")
 
 

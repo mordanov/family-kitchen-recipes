@@ -26,8 +26,6 @@ export function MenuPage({ active, toast, quickActions, setQuickActions }) {
   const [currentWeek, setCurrentWeek] = useState(1)
   const [allRecipes, setAllRecipes] = useState([])
   const [allMembers, setAllMembers] = useState([])
-  const [preparedByRecipeId, setPreparedByRecipeId] = useState({})
-  const [stockNames, setStockNames] = useState(new Set())
   const [addItemMealType, setAddItemMealType] = useState('')
   const [addItemDay, setAddItemDay] = useState('')
   const [selectedRecipeId, setSelectedRecipeId] = useState('')
@@ -43,7 +41,6 @@ export function MenuPage({ active, toast, quickActions, setQuickActions }) {
     meals: ['breakfast', 'lunch', 'dinner'],
     days: [1, 2, 3, 4, 5, 6, 7],
   })
-  const [shoppingModalData, setShoppingModalData] = useState(null)
 
   useEffect(() => {
     if (!active) return
@@ -53,11 +50,9 @@ export function MenuPage({ active, toast, quickActions, setQuickActions }) {
   async function load() {
     setLoading(true)
     try {
-      const [activeMenuRes, recipesRes, preparedRes, stockRes, membersRes] = await Promise.allSettled([
+      const [activeMenuRes, recipesRes, membersRes] = await Promise.allSettled([
         api.getActiveMenu(),
         api.listRecipes(),
-        api.listPrepared(),
-        api.listStock(),
         api.listMembers(),
       ])
 
@@ -65,25 +60,9 @@ export function MenuPage({ active, toast, quickActions, setQuickActions }) {
       const recipes = recipesRes.status === 'fulfilled' ? recipesRes.value : []
       const members = membersRes.status === 'fulfilled' ? membersRes.value : []
 
-      const preparedMap = {}
-      if (preparedRes.status === 'fulfilled') {
-        for (const item of preparedRes.value || []) {
-          preparedMap[item.recipe_id] = (preparedMap[item.recipe_id] || 0) + Number(item.servings || 0)
-        }
-      }
-
-      const nextStockNames = new Set()
-      if (stockRes.status === 'fulfilled') {
-        for (const item of stockRes.value || []) {
-          if (item.name) nextStockNames.add(String(item.name).trim().toLowerCase())
-        }
-      }
-
       setActiveMenu(menu)
       setAllRecipes(recipes)
       setAllMembers(members)
-      setPreparedByRecipeId(preparedMap)
-      setStockNames(nextStockNames)
     } catch (error) {
       toast(error.message, 'error')
     } finally {
@@ -141,19 +120,6 @@ export function MenuPage({ active, toast, quickActions, setQuickActions }) {
       await api.closeMenu(activeMenu.id)
       toast('Меню закрыто', 'success')
       await load()
-    } catch (error) {
-      toast(`Ошибка: ${error.message}`, 'error')
-    }
-  }
-
-  async function openShoppingList() {
-    if (!activeMenu) {
-      toast('Нет активного меню', 'error')
-      return
-    }
-
-    try {
-      setShoppingModalData(await api.getShoppingList(activeMenu.id))
     } catch (error) {
       toast(`Ошибка: ${error.message}`, 'error')
     }
@@ -321,7 +287,6 @@ export function MenuPage({ active, toast, quickActions, setQuickActions }) {
         accent="меню"
         actions={(
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button className="btn btn-secondary" onClick={openShoppingList}>🛒 Список покупок</button>
             <button className="btn btn-secondary" onClick={() => { setAutoForm((prev) => ({ ...prev, title: presetMenuTitle() })); setAutoModalOpen(true) }}>🎲 Авто-подбор</button>
             <button className="btn btn-primary" onClick={() => setCreateModalOpen(true)}>+ Новое меню</button>
           </div>
@@ -359,8 +324,6 @@ export function MenuPage({ active, toast, quickActions, setQuickActions }) {
               usesSlots={usesSlots}
               activeMenu={activeMenu}
               allMembers={allMembers}
-              preparedByRecipeId={preparedByRecipeId}
-              stockNames={stockNames}
               onToggleCooked={toggleCooked}
               onRemoveItem={removeItem}
               onMakeSameForAll={makeSameForAll}
@@ -438,8 +401,7 @@ export function MenuPage({ active, toast, quickActions, setQuickActions }) {
       >
         <div style={{ background: 'var(--c-surface2)', borderRadius: 'var(--radius-sm)', padding: 14, marginBottom: 20, fontSize: 13, lineHeight: 1.7, borderLeft: '4px solid var(--c-primary)' }}>
           <strong>Как работает авто-подбор:</strong><br />
-          🥇 Любимые блюда членов семьи + совпадение со складом<br />
-          🥈 Просто любимые блюда · 🥉 Нейтральные рецепты<br />
+          🥇 Любимые блюда членов семьи · 🥈 Нейтральные рецепты<br />
           🔄 Рецепты прошлого меню — в конце каждой группы
         </div>
         <div className="form-group">
@@ -502,19 +464,6 @@ export function MenuPage({ active, toast, quickActions, setQuickActions }) {
             </div>
           ) : null}
         </div>
-      </Modal>
-
-      <Modal open={Boolean(shoppingModalData)} title="🛒 Список покупок" onClose={() => setShoppingModalData(null)} maxWidth="600px">
-        {shoppingModalData ? (
-          Object.keys(shoppingModalData.shopping_lists || {}).length ? (
-            Object.entries(shoppingModalData.shopping_lists).map(([title, list]) => (
-              <div key={title} className="shopping-recipe">
-                <h4>{title}</h4>
-                <pre>{list}</pre>
-              </div>
-            ))
-          ) : <EmptyState emoji="🎉" title="Всё готово!" description="Все блюда уже приготовлены" />
-        ) : null}
       </Modal>
 
       <ConfirmOverlay

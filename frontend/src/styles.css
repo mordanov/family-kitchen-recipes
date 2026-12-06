@@ -188,7 +188,7 @@ textarea.form-control { resize: vertical; min-height: 100px; }
 .week-tab { padding: 8px 20px; border-radius: 20px; border: 2px solid var(--c-border); background: white; font-weight: 700; font-size: 14px; }
 .week-tab.active { background: var(--c-primary); border-color: var(--c-primary); color: white; }
 .menu-items-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 24px; }
-.menu-item-row, .warehouse-row, .history-card {
+.menu-item-row, .history-card {
   display: flex; align-items: center; gap: 14px; background: white; border-radius: var(--radius-sm); padding: 14px 18px;
   box-shadow: 0 2px 8px rgba(0,0,0,0.06); border: 2px solid transparent;
 }
@@ -224,29 +224,8 @@ textarea.form-control { resize: vertical; min-height: 100px; }
 .slot-quick-actions { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
 .slot-quick-btn { border: 1px solid var(--c-border); background: var(--c-surface2); border-radius: 8px; font-size: 11px; font-weight: 700; padding: 4px 8px; }
 
-.warehouse-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-.warehouse-section { background: white; border: 2px solid var(--c-border); border-radius: var(--radius); padding: 14px; }
-.warehouse-section-header, .warehouse-row-actions, .directory-row-view, .member-card-actions { display: flex; align-items: center; gap: 8px; }
-.warehouse-section-header, .directory-row-view { justify-content: space-between; }
-.warehouse-panel-list, .draft-list { display: flex; flex-direction: column; gap: 10px; }
-.warehouse-row-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.warehouse-row-name { font-weight: 800; }
-.warehouse-row-qty { color: var(--c-text-muted); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
-.warehouse-delete-btn { border-color: #ffc9cf; color: var(--c-danger); }
-.draft-zone { margin-bottom: 20px; }
-.draft-zone-header { font-size: 13px; font-weight: 700; color: var(--c-text-muted); text-transform: uppercase; margin-bottom: 10px; }
-.draft-list-row {
-  display: flex; align-items: center; gap: 12px; padding: 11px 16px; background: #fffbeb; border: 2px solid #f59e0b; border-radius: 12px; cursor: pointer;
-}
-.draft-list-date { font-weight: 700; font-size: 14px; }
-.draft-list-count { color: var(--c-text-muted); font-size: 13px; }
-.draft-list-arrow { margin-left: auto; font-size: 20px; color: #f59e0b; }
-.draft-item-row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
-.draft-item-name { flex: 1; }
-.draft-item-qty { width: 110px; flex-shrink: 0; }
-.draft-ocr-details { margin-top: 14px; }
-.draft-ocr-summary { font-size: 12px; color: var(--c-text-muted); cursor: pointer; }
-.draft-ocr-text { margin-top: 8px; font-size: 11px; line-height: 1.5; background: #f5f5f5; border: 1px solid #ddd; border-radius: 6px; padding: 8px 10px; max-height: 180px; overflow-y: auto; color: #555; }
+.directory-row-view, .member-card-actions { display: flex; align-items: center; gap: 8px; }
+.directory-row-view { justify-content: space-between; }
 
 .directory-row { border: 2px solid var(--c-border); border-radius: 10px; padding: 8px 12px; margin-bottom: 6px; background: var(--c-surface); }
 .directory-row-actions { display: flex; gap: 6px; }
@@ -429,7 +408,7 @@ textarea.form-control { resize: vertical; min-height: 100px; }
   .app-sidebar { position: static; width: 100%; }
   .main-content { margin-left: 0; padding: 20px; }
   .meal-grid-header, .meal-grid-row { grid-template-columns: 54px repeat(3, minmax(0, 1fr)); }
-  .prefs-columns, .warehouse-grid, .form-row { grid-template-columns: 1fr; }
+  .prefs-columns, .form-row { grid-template-columns: 1fr; }
   .recipe-detail-header { flex-direction: column; }
 }
 

@@ -17,7 +17,6 @@ beforeEach(() => {
   resetGlobal('App')
   resetGlobal('MenuPage')
   resetGlobal('RecipesPage')
-  resetGlobal('ShoppingPage')
   resetGlobal('HistoryPage')
 
   vi.stubGlobal('fetch', vi.fn())

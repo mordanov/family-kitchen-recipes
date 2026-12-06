@@ -89,7 +89,6 @@ export const api = {
   deleteRecipeMaterial: (id) => request('DELETE', `/recipes/${id}/additional-material`),
   downloadRecipeMaterial: (id) => download(`/recipes/${id}/additional-material/download`),
   recalcKbju: (id) => request('POST', `/recipes/${id}/recalculate`),
-  kbjuStatus: (id) => request('GET', `/recipes/${id}/kbju-status`),
 
   listMenus: () => request('GET', '/menus/'),
   getActiveMenu: () => request('GET', '/menus/active'),
@@ -101,30 +100,8 @@ export const api = {
   updateMenuItem: (menuId, itemId, data) => request('PATCH', `/menus/${menuId}/items/${itemId}`, data),
   removeMenuItem: (menuId, itemId) => request('DELETE', `/menus/${menuId}/items/${itemId}`),
   setItemAssignments: (menuId, itemId, assignments) => request('PUT', `/menus/${menuId}/items/${itemId}/assignments`, assignments),
-  getShoppingList: (id) => request('GET', `/menus/${id}/shopping-list`),
-
-  listStock: () => request('GET', '/warehouse/items'),
-  createStock: (data) => request('POST', '/warehouse/items', data),
-  updateStock: (id, data) => request('PATCH', `/warehouse/items/${id}`, data),
-  deleteStock: (id) => request('DELETE', `/warehouse/items/${id}`),
-
-  listPrepared: () => request('GET', '/warehouse/prepared'),
-  createPrepared: (data) => request('POST', '/warehouse/prepared', data),
-  updatePrepared: (id, data) => request('PATCH', `/warehouse/prepared/${id}`, data),
-  deletePrepared: (id) => request('DELETE', `/warehouse/prepared/${id}`),
-
-  listDrafts: () => request('GET', '/warehouse/drafts'),
-  updateDraft: (id, data) => request('PATCH', `/warehouse/drafts/${id}`, data),
-  deleteDraft: (id) => request('DELETE', `/warehouse/drafts/${id}`),
-  commitDraft: (id, data) => request('POST', `/warehouse/drafts/${id}/commit`, data),
-
-  getProductSynonyms: () => request('GET', '/settings/warehouse/product-synonyms'),
-  setProductSynonyms: (aliases) => request('PUT', '/settings/warehouse/product-synonyms', { aliases }),
-  getPhraseSynonyms: () => request('GET', '/settings/warehouse/phrase-synonyms'),
-  setPhraseSynonyms: (aliases) => request('PUT', '/settings/warehouse/phrase-synonyms', { aliases }),
 
   listMembers: () => request('GET', '/members/'),
-  getMember: (id) => request('GET', `/members/${id}`),
   createMember: (fd) => request('POST', '/members/', fd, true),
   updateMember: (id, fd) => request('PUT', `/members/${id}`, fd, true),
   deleteMember: (id) => request('DELETE', `/members/${id}`),

@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react'
 
 import { api } from '../api'
 import { Modal, PageHeader, Spinner } from '../components'
-import { mapToLines, parseLines } from '../utils'
 
 function DirectoryRow({ item, type, onSave, onDelete }) {
   const [editing, setEditing] = useState(false)
@@ -33,8 +32,6 @@ function DirectoryRow({ item, type, onSave, onDelete }) {
 
 export function SettingsPage({ active, toast, quickConfirmDisabled, setQuickConfirmDisabled }) {
   const [loading, setLoading] = useState(false)
-  const [productAliases, setProductAliases] = useState('')
-  const [phraseAliases, setPhraseAliases] = useState('')
   const [categories, setCategories] = useState([])
   const [methods, setMethods] = useState([])
   const [directoryModal, setDirectoryModal] = useState(null)
@@ -49,32 +46,16 @@ export function SettingsPage({ active, toast, quickConfirmDisabled, setQuickConf
   async function load() {
     setLoading(true)
     try {
-      const [productRes, phraseRes, categoriesRes, methodsRes] = await Promise.all([
-        api.getProductSynonyms(),
-        api.getPhraseSynonyms(),
+      const [categoriesRes, methodsRes] = await Promise.all([
         api.getRecipeCategories(),
         api.getCookingMethods(),
       ])
-      setProductAliases(mapToLines(productRes.aliases || {}))
-      setPhraseAliases(mapToLines(phraseRes.aliases || {}))
       setCategories(categoriesRes)
       setMethods(methodsRes)
     } catch (error) {
       toast(`Ошибка загрузки настроек: ${error.message}`, 'error')
     } finally {
       setLoading(false)
-    }
-  }
-
-  async function saveSynonyms() {
-    try {
-      await Promise.all([
-        api.setProductSynonyms(parseLines(productAliases)),
-        api.setPhraseSynonyms(parseLines(phraseAliases)),
-      ])
-      toast('Настройки синонимов сохранены', 'success')
-    } catch (error) {
-      toast(`Ошибка сохранения: ${error.message}`, 'error')
     }
   }
 
@@ -160,7 +141,7 @@ export function SettingsPage({ active, toast, quickConfirmDisabled, setQuickConf
 
   return (
     <div className={`page ${active ? 'active' : ''}`}>
-      <PageHeader title="Настройки" accent="сопоставления" />
+      <PageHeader title="Настройки" />
       {loading ? <Spinner /> : null}
       {!loading ? (
         <div className="shopping-list-block" style={{ maxWidth: 900 }}>
@@ -169,14 +150,6 @@ export function SettingsPage({ active, toast, quickConfirmDisabled, setQuickConf
 
           <h3 style={{ margin: '32px 0 12px' }}>Способы приготовления</h3>
           <button className="btn btn-secondary" onClick={() => setDirectoryModal('methods')}>✏️ Редактировать способы приготовления</button>
-
-          <h3 style={{ margin: '32px 0 12px' }}>Синонимы продуктов</h3>
-          <p className="text-muted" style={{ marginBottom: 10 }}>Формат: <code>алиас=канон</code>. Один алиас на строку.</p>
-          <textarea className="form-control" rows="8" value={productAliases} onChange={(event) => setProductAliases(event.target.value)} />
-
-          <h3 style={{ margin: '20px 0 12px' }}>Фразовые алиасы</h3>
-          <p className="text-muted" style={{ marginBottom: 10 }}>Используйте для двух слов и выражений.</p>
-          <textarea className="form-control" rows="8" value={phraseAliases} onChange={(event) => setPhraseAliases(event.target.value)} />
 
           <h3 style={{ margin: '24px 0 10px' }}>Поведение меню</h3>
           <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontSize: 14 }}>
@@ -191,7 +164,6 @@ export function SettingsPage({ active, toast, quickConfirmDisabled, setQuickConf
           </label>
 
           <div style={{ display: 'flex', gap: 10, marginTop: 24 }}>
-            <button className="btn btn-primary" onClick={saveSynonyms}>Сохранить синонимы</button>
             <button className="btn btn-secondary" onClick={load}>Перезагрузить</button>
           </div>
         </div>

@@ -2,8 +2,8 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from app.api.menus import add_menu_item, create_menu, get_shopping_list, auto_fill_menu, get_menu, list_menus
-from app.models import Menu, MenuItem, MenuItemMember, MenuStatus, Recipe, StockItem, PreparedDish, AppSettings, FamilyMember, DietModel, Gender
+from app.api.menus import add_menu_item, create_menu, auto_fill_menu, get_menu, list_menus
+from app.models import Menu, MenuItem, MenuItemMember, MenuStatus, Recipe, FamilyMember, DietModel, Gender
 from app.schemas import MenuCreate, MenuItemCreate, AutoFillRequest
 
 
@@ -51,340 +51,28 @@ async def test_add_menu_item_clamps_week_number_and_uses_next_position(session, 
 
 
 @pytest.mark.asyncio
-async def test_get_shopping_list_skips_cooked_items_and_deduplicates_recipe_titles(session):
-    menu = Menu(title="Семейное меню", weeks=1, status=MenuStatus.active)
-    soup = Recipe(
-        title="Суп",
-        ingredients="вода",
-        shopping_list="картофель\nморковь",
-        servings=4,
+async def test_auto_fill_prioritizes_preferred_recipes_over_neutral_and_disliked(session):
+    menu = Menu(title="Авто меню", weeks=1, status=MenuStatus.active)
+    preferred = Recipe(title="Любимое", ingredients="a", shopping_list="a", servings=2)
+    neutral = Recipe(title="Нейтральное", ingredients="b", shopping_list="b", servings=2)
+    disliked = Recipe(title="Нелюбимое", ingredients="c", shopping_list="c", servings=2)
+    member = FamilyMember(name="Алиса", preferred_recipes=[preferred], disliked_recipes=[disliked])
+    session.add_all([menu, neutral, member])
+    await session.commit()
+
+    result = await auto_fill_menu(
+        menu_id=menu.id,
+        data=AutoFillRequest(recipes_per_week=3),
+        db=session,
+        _=None,
     )
-    pie = Recipe(
-        title="Пирог",
-        ingredients="тесто",
-        shopping_list="мука\nмасло",
-        servings=6,
+
+    assert result["added"] == 3
+    titles = await session.execute(
+        select(Recipe.title).join(MenuItem, MenuItem.recipe_id == Recipe.id)
+        .where(MenuItem.menu_id == menu.id).order_by(MenuItem.position)
     )
-    session.add_all([menu, soup, pie])
-    await session.commit()
-    await session.refresh(menu)
-    await session.refresh(soup)
-    await session.refresh(pie)
-
-    session.add_all(
-        [
-            MenuItem(menu_id=menu.id, recipe_id=soup.id, position=0, week_number=1, is_cooked=False),
-            MenuItem(menu_id=menu.id, recipe_id=soup.id, position=1, week_number=1, is_cooked=False),
-            MenuItem(menu_id=menu.id, recipe_id=pie.id, position=2, week_number=1, is_cooked=True),
-        ]
-    )
-    await session.commit()
-
-    shopping = await get_shopping_list(menu_id=menu.id, db=session, _=None)
-
-    assert shopping["menu_title"] == "Семейное меню"
-    assert shopping["shopping_lists"] == {
-        "Суп": "картофель\nморковь",
-    }
-    assert "combined_list" in shopping
-    assert "картофель" in shopping["combined_list"]
-    assert "мука" not in shopping["combined_list"]  # пирог помечен как приготовленный
-
-
-@pytest.mark.asyncio
-async def test_get_shopping_list_splits_in_stock_and_to_buy_and_returns_prepared(session):
-    menu = Menu(title="Склад-тест", weeks=1, status=MenuStatus.active)
-    soup = Recipe(
-        title="Суп",
-        ingredients="вода",
-        shopping_list="капуста 400 г\nморковь 2 шт",
-        servings=4,
-    )
-    session.add_all([menu, soup, StockItem(name="капуста", quantity="1 кг")])
-    await session.commit()
-    await session.refresh(menu)
-    await session.refresh(soup)
-
-    session.add(MenuItem(menu_id=menu.id, recipe_id=soup.id, position=0, week_number=1, is_cooked=False))
-    session.add(PreparedDish(recipe_id=soup.id, servings=1.5, note="морозилка"))
-    await session.commit()
-
-    shopping = await get_shopping_list(menu_id=menu.id, db=session, _=None)
-
-    assert "капуста - 100г" in shopping["in_stock_list"]
-    assert "морковь - 1шт" in shopping["to_buy_list"]
-    assert shopping["prepared_items"]
-    assert shopping["prepared_items"][0]["recipe_title"] == "Суп"
-
-
-@pytest.mark.asyncio
-async def test_get_shopping_list_matches_synonyms_and_normalized_tokens(session):
-    menu = Menu(title="Синонимы", weeks=1, status=MenuStatus.active)
-    recipe = Recipe(
-        title="Овощной гарнир",
-        ingredients="овощи",
-        shopping_list="картошка 1 кг\nпомидоры 2 шт\nлук 1 шт",
-        servings=3,
-    )
-    session.add_all(
-        [
-            menu,
-            recipe,
-            StockItem(name="картофель", quantity="2 кг"),
-            StockItem(name="томаты", quantity="5 шт"),
-        ]
-    )
-    await session.commit()
-    await session.refresh(menu)
-    await session.refresh(recipe)
-
-    session.add(MenuItem(menu_id=menu.id, recipe_id=recipe.id, position=0, week_number=1, is_cooked=False))
-    await session.commit()
-
-    shopping = await get_shopping_list(menu_id=menu.id, db=session, _=None)
-
-    assert "картофель - 334г" in shopping["in_stock_list"]
-    assert "помидор - 5шт" in shopping["in_stock_list"]
-    assert "лук - 1шт" in shopping["to_buy_list"]
-
-
-@pytest.mark.asyncio
-async def test_get_shopping_list_matches_phrase_synonyms_and_descriptors(session):
-    menu = Menu(title="Фразы", weeks=1, status=MenuStatus.active)
-    recipe = Recipe(
-        title="Салат",
-        ingredients="овощи",
-        shopping_list="болгарский перец 2 шт\nсвежий чеснок 3 зубчика\nукроп 1 пучок",
-        servings=2,
-    )
-    session.add_all(
-        [
-            menu,
-            recipe,
-            StockItem(name="перец", quantity="4 шт"),
-            StockItem(name="чеснок", quantity="1 головка"),
-        ]
-    )
-    await session.commit()
-    await session.refresh(menu)
-    await session.refresh(recipe)
-
-    session.add(MenuItem(menu_id=menu.id, recipe_id=recipe.id, position=0, week_number=1, is_cooked=False))
-    await session.commit()
-
-    shopping = await get_shopping_list(menu_id=menu.id, db=session, _=None)
-
-    assert "перец - 4шт" in shopping["in_stock_list"]
-    assert "свежий чеснок 3 зубчика" in shopping["in_stock_list"]
-    assert "укроп 1 пучок" in shopping["to_buy_list"]
-
-
-@pytest.mark.asyncio
-async def test_get_shopping_list_applies_custom_aliases_from_settings(session):
-    menu = Menu(title="Пользовательские алиасы", weeks=1, status=MenuStatus.active)
-    recipe = Recipe(
-        title="Рататуй",
-        ingredients="овощи",
-        shopping_list="цуккини 2 шт\nчеснок 2 зубчика",
-        servings=2,
-    )
-    session.add_all(
-        [
-            menu,
-            recipe,
-            StockItem(name="кабачок", quantity="3 шт"),
-            AppSettings(key="warehouse_product_synonyms", value='{"цуккини": "кабачок"}'),
-        ]
-    )
-    await session.commit()
-    await session.refresh(menu)
-    await session.refresh(recipe)
-
-    session.add(MenuItem(menu_id=menu.id, recipe_id=recipe.id, position=0, week_number=1, is_cooked=False))
-    await session.commit()
-
-    shopping = await get_shopping_list(menu_id=menu.id, db=session, _=None)
-
-    assert "кабачок - 3шт" in shopping["in_stock_list"]
-    assert "чеснок 2 зубчика" in shopping["to_buy_list"]
-
-
-@pytest.mark.asyncio
-async def test_get_shopping_list_groups_to_buy_lines_with_synonyms(session):
-    menu = Menu(title="Группировка покупок", weeks=1, status=MenuStatus.active)
-    recipe = Recipe(
-        title="Овощное ассорти",
-        ingredients="овощи",
-        shopping_list="томаты 2 шт\nпомидоры 1 шт\nбаклажаны 2 шт",
-        servings=2,
-    )
-    session.add_all([menu, recipe])
-    await session.commit()
-    await session.refresh(menu)
-    await session.refresh(recipe)
-
-    session.add(MenuItem(menu_id=menu.id, recipe_id=recipe.id, position=0, week_number=1, is_cooked=False))
-    await session.commit()
-
-    shopping = await get_shopping_list(menu_id=menu.id, db=session, _=None)
-
-    grouped_lines = [line for line in shopping["to_buy_list"].splitlines() if line.strip()]
-    assert "помидор - 2шт" in grouped_lines
-    assert "баклажан - 1шт" in grouped_lines
-
-
-@pytest.mark.asyncio
-async def test_get_shopping_list_sums_same_product_amounts_to_single_line(session):
-    menu = Menu(title="Сумма картофеля", weeks=1, status=MenuStatus.active)
-    recipe = Recipe(
-        title="Драники и пюре",
-        ingredients="картофель",
-        shopping_list="картофель — 600 г\nкартофель — 300 г\nкартофель — 500 г\nкартофель — 700 г",
-        servings=4,
-    )
-    session.add_all([menu, recipe])
-    await session.commit()
-    await session.refresh(menu)
-    await session.refresh(recipe)
-
-    session.add(MenuItem(menu_id=menu.id, recipe_id=recipe.id, position=0, week_number=1, is_cooked=False))
-    await session.commit()
-
-    shopping = await get_shopping_list(menu_id=menu.id, db=session, _=None)
-
-    grouped_lines = [line for line in shopping["to_buy_list"].splitlines() if line.strip()]
-    assert "картофель - 525г" in grouped_lines
-
-
-@pytest.mark.asyncio
-async def test_get_shopping_list_keeps_piece_units_for_in_stock_and_to_buy(session):
-    menu = Menu(title="Штуки в списке", weeks=1, status=MenuStatus.active)
-    recipe = Recipe(
-        title="Омлет и салат",
-        ingredients="яйца и овощи",
-        shopping_list="яйца 2 шт.\nпомидоры 4 шт.\nогурцы 3 штуки",
-        servings=2,
-    )
-    session.add_all([
-        menu,
-        recipe,
-        StockItem(name="яйцо", quantity="10 шт"),
-        StockItem(name="огурец", quantity="5 ед."),
-    ])
-    await session.commit()
-    await session.refresh(menu)
-    await session.refresh(recipe)
-
-    session.add(MenuItem(menu_id=menu.id, recipe_id=recipe.id, position=0, week_number=1, is_cooked=False))
-    await session.commit()
-
-    shopping = await get_shopping_list(menu_id=menu.id, db=session, _=None)
-
-    in_stock_lines = [line for line in shopping["in_stock_list"].splitlines() if line.strip()]
-    to_buy_lines = [line for line in shopping["to_buy_list"].splitlines() if line.strip()]
-
-    assert "яйцо - 10шт" in in_stock_lines
-    assert "огурец - 5шт" in in_stock_lines
-    assert "помидор - 2шт" in to_buy_lines
-
-
-@pytest.mark.asyncio
-async def test_get_shopping_list_prefers_pieces_when_line_contains_piece_and_grams(session):
-    menu = Menu(title="Приоритет штук", weeks=1, status=MenuStatus.active)
-    recipe = Recipe(
-        title="Лук для жарки",
-        ingredients="лук",
-        shopping_list="лук 1 шт (120 г)\nлук 2 шт (200 г)",
-        servings=2,
-    )
-    session.add_all([menu, recipe])
-    await session.commit()
-    await session.refresh(menu)
-    await session.refresh(recipe)
-
-    session.add(MenuItem(menu_id=menu.id, recipe_id=recipe.id, position=0, week_number=1, is_cooked=False))
-    await session.commit()
-
-    shopping = await get_shopping_list(menu_id=menu.id, db=session, _=None)
-
-    grouped_lines = [line for line in shopping["to_buy_list"].splitlines() if line.strip()]
-    assert "лук - 2шт" in grouped_lines
-
-
-@pytest.mark.asyncio
-async def test_get_shopping_list_uses_stock_piece_quantity_for_in_stock_display(session):
-    menu = Menu(title="Лук в штуках на складе", weeks=1, status=MenuStatus.active)
-    recipe = Recipe(
-        title="Суп луковый",
-        ingredients="лук",
-        shopping_list="лук 1500 г\nлук 1200 г",
-        servings=4,
-    )
-    session.add_all([
-        menu,
-        recipe,
-        StockItem(name="лук", quantity="10 шт"),
-    ])
-    await session.commit()
-    await session.refresh(menu)
-    await session.refresh(recipe)
-
-    session.add(MenuItem(menu_id=menu.id, recipe_id=recipe.id, position=0, week_number=1, is_cooked=False))
-    await session.commit()
-
-    shopping = await get_shopping_list(menu_id=menu.id, db=session, _=None)
-    in_stock_lines = [line for line in shopping["in_stock_list"].splitlines() if line.strip()]
-
-    assert "лук - 10шт" in in_stock_lines
-
-
-@pytest.mark.asyncio
-async def test_get_shopping_list_preserves_multiword_ingredient_name(session):
-    menu = Menu(title="Многословные ингредиенты", weeks=1, status=MenuStatus.active)
-    recipe = Recipe(
-        title="Курица с рисом",
-        ingredients="куриное филе",
-        shopping_list="куриное филе 600 г\nкуриное филе 400 г",
-        servings=4,
-    )
-    session.add_all([menu, recipe])
-    await session.commit()
-    await session.refresh(menu)
-    await session.refresh(recipe)
-
-    session.add(MenuItem(menu_id=menu.id, recipe_id=recipe.id, position=0, week_number=1, is_cooked=False))
-    await session.commit()
-
-    shopping = await get_shopping_list(menu_id=menu.id, db=session, _=None)
-    to_buy_lines = [line for line in shopping["to_buy_list"].splitlines() if line.strip()]
-
-    assert "куриное филе - 250г" in to_buy_lines
-    assert not any(line.startswith("куриное -") for line in to_buy_lines)
-
-
-@pytest.mark.asyncio
-async def test_get_shopping_list_scales_amounts_per_portion_with_round_up(session):
-    menu = Menu(title="Порционный расчет", weeks=1, status=MenuStatus.active)
-    recipe = Recipe(
-        title="Рис с курицей",
-        ingredients="рис\nкуриное филе",
-        shopping_list="рис 1000 г\nкуриное филе 750 г",
-        servings=6,
-    )
-    session.add_all([menu, recipe])
-    await session.commit()
-    await session.refresh(menu)
-    await session.refresh(recipe)
-
-    session.add(MenuItem(menu_id=menu.id, recipe_id=recipe.id, position=0, week_number=1, is_cooked=False))
-    await session.commit()
-
-    shopping = await get_shopping_list(menu_id=menu.id, db=session, _=None)
-    to_buy_lines = [line for line in shopping["to_buy_list"].splitlines() if line.strip()]
-
-    # 1000/6 -> 166.66 => 167, 750/6 -> 125 exactly
-    assert "рис - 167г" in to_buy_lines
-    assert "куриное филе - 125г" in to_buy_lines
+    assert titles.scalars().all() == ["Любимое", "Нейтральное", "Нелюбимое"]
 
 
 @pytest.mark.asyncio

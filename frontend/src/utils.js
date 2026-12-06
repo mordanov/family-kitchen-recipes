@@ -112,27 +112,6 @@ export function initials(name = '') {
   return name.trim().split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase()
 }
 
-export function mapToLines(obj) {
-  return Object.entries(obj)
-    .sort(([a], [b]) => a.localeCompare(b, 'ru'))
-    .map(([key, value]) => `${key}=${value}`)
-    .join('\n')
-}
-
-export function parseLines(text) {
-  const result = {}
-  for (const rawLine of text.split('\n')) {
-    const line = rawLine.trim()
-    if (!line || line.startsWith('#')) continue
-    const idx = line.indexOf('=')
-    if (idx === -1) continue
-    const key = line.slice(0, idx).trim().toLowerCase()
-    const value = line.slice(idx + 1).trim().toLowerCase()
-    if (key && value) result[key] = value
-  }
-  return result
-}
-
 export function kbjuFromRecipe(recipe) {
   return {
     calories: Number(recipe?.calories || 0),
@@ -167,21 +146,9 @@ export function readFileAsDataUrl(file) {
   })
 }
 
-export function pluralItems(n) {
-  const mod10 = n % 10
-  const mod100 = n % 100
-  if (mod10 === 1 && mod100 !== 11) return 'позиция'
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return 'позиции'
-  return 'позиций'
-}
-
 export function presetMenuTitle() {
   const months = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь']
   return `Меню на ${months[new Date().getMonth()]}`
-}
-
-export function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 export function formatMinutes(totalMinutes) {

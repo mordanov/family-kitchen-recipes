@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field, field_validator, model_validator
-from typing import Optional, List, Dict, Literal
+from typing import Optional, List, Literal
 from datetime import datetime, date
 from app.models import MenuStatus, Gender, DietModel
 
@@ -236,122 +236,11 @@ class MenuOut(BaseModel):
         from_attributes = True
 
 
-# Settings
-class SettingOut(BaseModel):
-    key: str
-    value: Optional[str]
-
-    class Config:
-        from_attributes = True
-
-
-class SynonymsUpdate(BaseModel):
-    aliases: Dict[str, str] = Field(default_factory=dict)
-
-
-class SynonymsOut(BaseModel):
-    aliases: Dict[str, str] = Field(default_factory=dict)
-
-
 class AutoFillRequest(BaseModel):
     recipes_per_week: int = Field(default=5, ge=1, le=21)
     use_meal_slots: bool = False
     days: List[int] = Field(default_factory=list)   # 1=Mon…7=Sun; empty = all 7
     meals: List[str] = Field(default_factory=list)  # breakfast/lunch/dinner; empty = all 3
-
-
-# Stock
-class StockItemCreate(BaseModel):
-    name: str = Field(..., min_length=1, max_length=200)
-    quantity: str = Field(..., min_length=1, max_length=100)
-    added_on: date = Field(default_factory=date.today)
-
-
-class StockItemUpdate(BaseModel):
-    name: Optional[str] = Field(None, min_length=1, max_length=200)
-    quantity: Optional[str] = Field(None, min_length=1, max_length=100)
-    added_on: Optional[date] = None
-
-
-class StockItemOut(BaseModel):
-    id: int
-    name: str
-    quantity: str
-    added_on: date
-    updated_at: datetime
-
-    class Config:
-        from_attributes = True
-
-
-class PreparedDishCreate(BaseModel):
-    recipe_id: int
-    servings: float = Field(..., gt=0)
-    note: Optional[str] = None
-    added_on: date = Field(default_factory=date.today)
-
-
-class PreparedDishUpdate(BaseModel):
-    recipe_id: Optional[int] = None
-    servings: Optional[float] = Field(None, gt=0)
-    note: Optional[str] = None
-    added_on: Optional[date] = None
-
-
-class PreparedDishOut(BaseModel):
-    id: int
-    recipe_id: int
-    servings: float
-    note: Optional[str] = None
-    added_on: date
-    updated_at: datetime
-    recipe: Optional[RecipeOut] = None
-
-    class Config:
-        from_attributes = True
-
-
-# ─── Receipt drafts ───
-
-class DraftItem(BaseModel):
-    name: str = Field(..., min_length=1, max_length=200)
-    quantity: str = Field("", max_length=100)
-
-
-class ReceiptDraftOut(BaseModel):
-    id: int
-    ocr_text: Optional[str]
-    items: List[DraftItem]
-    created_at: datetime
-
-    class Config:
-        from_attributes = True
-
-
-class ReceiptDraftUpdate(BaseModel):
-    items: List[DraftItem]
-
-
-class ReceiptDraftCommit(BaseModel):
-    items: List[DraftItem]
-
-
-class ReceiptDraftResult(BaseModel):
-    """Result returned by POST /api/warehouse/receipt (saved to draft)."""
-    draft_id: int
-    ocr_text: str
-    items_count: int
-    unresolved_synonyms: List[str]
-
-
-# ─── Receipt processing (kept for reference, superseded by ReceiptDraftResult) ───
-
-class ReceiptProductResult(BaseModel):
-    """Single product extracted from a receipt."""
-    original_name: str
-    normalized_name: str
-    quantity: str
-    unresolved: bool  # True if no synonym was found – added to the unresolved list
 
 
 # ─── Family Members ───

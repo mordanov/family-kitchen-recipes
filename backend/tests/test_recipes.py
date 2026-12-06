@@ -107,6 +107,7 @@ async def test_update_recipe_accepts_recipe_text(session):
     )
 
     assert out.title == "Котлеты домашние"
+    assert out.shopping_list == "мясо\nлук"
     assert out.recipe == "Смешать фарш, сформировать котлеты и обжарить"
     assert out.categories == ["мясо", "напитки"]
     assert out.cooking_time_minutes == 35

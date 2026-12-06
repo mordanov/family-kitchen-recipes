@@ -37,16 +37,7 @@ function MenuSlotCard({ item, closed, allMembers, onToggleCooked, onRemoveItem, 
   )
 }
 
-function MenuFlatRow({ item, closed, allMembers, preparedByRecipeId, stockNames, onToggleCooked, onRemoveItem }) {
-  const preparedServings = item.recipe ? preparedByRecipeId[item.recipe.id] || 0 : 0
-  const matchedStock = item.recipe?.shopping_list
-    ? item.recipe.shopping_list
-      .split('\n')
-      .map((line) => line.trim().toLowerCase().split(' ')[0])
-      .filter(Boolean)
-      .filter((token) => stockNames.has(token)).length
-    : 0
-
+function MenuFlatRow({ item, closed, allMembers, onToggleCooked, onRemoveItem }) {
   return (
     <div key={item.id} className={`menu-item-row ${item.is_cooked ? 'cooked' : ''}`}>
       <button className={`menu-item-check ${item.is_cooked ? 'checked' : ''}`} onClick={() => onToggleCooked(item.id, !item.is_cooked)}>{item.is_cooked ? '✓' : ''}</button>
@@ -57,8 +48,6 @@ function MenuFlatRow({ item, closed, allMembers, preparedByRecipeId, stockNames,
           {item.meal_type ? <Badge style={{ background: 'var(--c-surface2)', color: 'var(--c-text-muted)' }}>{MEAL_LABELS[item.meal_type] || item.meal_type}</Badge> : null}
           {item.recipe ? <span className="menu-item-meta">{cookingMethodLabel(item.recipe.cooking_method)} · {item.recipe.servings} порц.</span> : null}
           {item.recipe?.kbju_calculated ? <span className="menu-item-kbju">{item.recipe.calories?.toFixed(0)} ккал</span> : null}
-          {preparedServings > 0 ? <Badge style={{ background: '#eef7ff', color: '#2b5a9a' }}>🍱 Заготовка: {preparedServings} порц.</Badge> : null}
-          {matchedStock > 0 ? <Badge style={{ background: '#f0fff8', color: '#1f7d4f' }}>✅ На складе: {matchedStock} поз.</Badge> : null}
           {(item.member_assignments || []).map((assignment) => {
             const member = allMembers.find((value) => value.id === assignment.member_id)
             return (
@@ -79,8 +68,6 @@ export function MenuItemsList({
   usesSlots,
   activeMenu,
   allMembers,
-  preparedByRecipeId,
-  stockNames,
   onToggleCooked,
   onRemoveItem,
   onMakeSameForAll,
@@ -104,8 +91,6 @@ export function MenuItemsList({
         item={item}
         closed={closed}
         allMembers={allMembers}
-        preparedByRecipeId={preparedByRecipeId}
-        stockNames={stockNames}
         onToggleCooked={onToggleCooked}
         onRemoveItem={onRemoveItem}
       />
