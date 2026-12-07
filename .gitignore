@@ -31,3 +31,5 @@ Thumbs.db
 
 # Archives
 *.tar.gz
+
+.worktrees/
