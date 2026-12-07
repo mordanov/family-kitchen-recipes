@@ -10,13 +10,17 @@ from app.database import get_db
 from app.models import FamilyMember, Recipe, Gender, DietModel
 from app.schemas import FamilyMemberOut, FamilyMemberCreate, FamilyMemberUpdate
 from app.auth import get_current_user
+from app.integrations.miveralta.access import (
+    legacy_recipe_read_clause,
+    principal_for_kitchen_user,
+)
 from datetime import date as date_type
 
 router = APIRouter()
 UPLOAD_DIR = "/app/uploads"
 
 
-def _build_out(member: FamilyMember) -> FamilyMemberOut:
+def _build_out(member: FamilyMember, visible_recipe_ids: set[int] | None = None) -> FamilyMemberOut:
     return FamilyMemberOut(
         id=member.id,
         name=member.name,
@@ -26,11 +30,23 @@ def _build_out(member: FamilyMember) -> FamilyMemberOut:
         diet_model=member.diet_model,
         photo_path=member.photo_path,
         color=member.color,
-        preferred_recipe_ids=[r.id for r in (member.preferred_recipes or [])],
-        disliked_recipe_ids=[r.id for r in (member.disliked_recipes or [])],
+        preferred_recipe_ids=[
+            r.id for r in (member.preferred_recipes or [])
+            if visible_recipe_ids is None or r.id in visible_recipe_ids
+        ],
+        disliked_recipe_ids=[
+            r.id for r in (member.disliked_recipes or [])
+            if visible_recipe_ids is None or r.id in visible_recipe_ids
+        ],
         created_at=member.created_at,
         updated_at=member.updated_at,
     )
+
+
+async def _visible_recipe_ids(db: AsyncSession, user) -> set[int]:
+    principal = await principal_for_kitchen_user(db, user.id) if user is not None else None
+    result = await db.execute(select(Recipe.id).where(legacy_recipe_read_clause(principal)))
+    return set(result.scalars().all())
 
 
 async def _save_photo(photo: UploadFile) -> str:
@@ -51,7 +67,8 @@ async def list_members(
 ):
     result = await db.execute(select(FamilyMember).order_by(FamilyMember.name))
     members = result.scalars().all()
-    return [_build_out(m) for m in members]
+    visible_recipe_ids = await _visible_recipe_ids(db, _)
+    return [_build_out(m, visible_recipe_ids) for m in members]
 
 
 @router.post("/", response_model=FamilyMemberOut)
@@ -82,7 +99,7 @@ async def create_member(
     db.add(member)
     await db.commit()
     await db.refresh(member)
-    return _build_out(member)
+    return _build_out(member, await _visible_recipe_ids(db, _))
 
 
 @router.get("/{member_id}", response_model=FamilyMemberOut)
@@ -95,7 +112,7 @@ async def get_member(
     member = result.scalar_one_or_none()
     if not member:
         raise HTTPException(status_code=404, detail="Член семьи не найден")
-    return _build_out(member)
+    return _build_out(member, await _visible_recipe_ids(db, _))
 
 
 @router.put("/{member_id}", response_model=FamilyMemberOut)
@@ -145,7 +162,7 @@ async def update_member(
 
     await db.commit()
     await db.refresh(member)
-    return _build_out(member)
+    return _build_out(member, await _visible_recipe_ids(db, _))
 
 
 @router.delete("/{member_id}")
@@ -176,17 +193,20 @@ async def add_preferred(
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_user),
 ):
+    visible_recipe_ids = await _visible_recipe_ids(db, _)
     member = (await db.execute(select(FamilyMember).where(FamilyMember.id == member_id))).scalar_one_or_none()
     if not member:
         raise HTTPException(status_code=404, detail="Член семьи не найден")
-    recipe = (await db.execute(select(Recipe).where(Recipe.id == recipe_id))).scalar_one_or_none()
+    recipe = (
+        await db.execute(select(Recipe).where(Recipe.id == recipe_id, Recipe.id.in_(visible_recipe_ids)))
+    ).scalar_one_or_none()
     if not recipe:
         raise HTTPException(status_code=404, detail="Рецепт не найден")
     if recipe not in member.preferred_recipes:
         member.preferred_recipes.append(recipe)
         await db.commit()
         await db.refresh(member)
-    return _build_out(member)
+    return _build_out(member, visible_recipe_ids)
 
 
 @router.delete("/{member_id}/preferred/{recipe_id}", response_model=FamilyMemberOut)
@@ -196,13 +216,16 @@ async def remove_preferred(
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_user),
 ):
+    visible_recipe_ids = await _visible_recipe_ids(db, _)
+    if recipe_id not in visible_recipe_ids:
+        raise HTTPException(status_code=404, detail="Рецепт не найден")
     member = (await db.execute(select(FamilyMember).where(FamilyMember.id == member_id))).scalar_one_or_none()
     if not member:
         raise HTTPException(status_code=404, detail="Член семьи не найден")
     member.preferred_recipes = [r for r in member.preferred_recipes if r.id != recipe_id]
     await db.commit()
     await db.refresh(member)
-    return _build_out(member)
+    return _build_out(member, visible_recipe_ids)
 
 
 # ─── Disliked recipes ───
@@ -214,17 +237,20 @@ async def add_disliked(
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_user),
 ):
+    visible_recipe_ids = await _visible_recipe_ids(db, _)
     member = (await db.execute(select(FamilyMember).where(FamilyMember.id == member_id))).scalar_one_or_none()
     if not member:
         raise HTTPException(status_code=404, detail="Член семьи не найден")
-    recipe = (await db.execute(select(Recipe).where(Recipe.id == recipe_id))).scalar_one_or_none()
+    recipe = (
+        await db.execute(select(Recipe).where(Recipe.id == recipe_id, Recipe.id.in_(visible_recipe_ids)))
+    ).scalar_one_or_none()
     if not recipe:
         raise HTTPException(status_code=404, detail="Рецепт не найден")
     if recipe not in member.disliked_recipes:
         member.disliked_recipes.append(recipe)
         await db.commit()
         await db.refresh(member)
-    return _build_out(member)
+    return _build_out(member, visible_recipe_ids)
 
 
 @router.delete("/{member_id}/disliked/{recipe_id}", response_model=FamilyMemberOut)
@@ -234,11 +260,14 @@ async def remove_disliked(
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_user),
 ):
+    visible_recipe_ids = await _visible_recipe_ids(db, _)
+    if recipe_id not in visible_recipe_ids:
+        raise HTTPException(status_code=404, detail="Рецепт не найден")
     member = (await db.execute(select(FamilyMember).where(FamilyMember.id == member_id))).scalar_one_or_none()
     if not member:
         raise HTTPException(status_code=404, detail="Член семьи не найден")
     member.disliked_recipes = [r for r in member.disliked_recipes if r.id != recipe_id]
     await db.commit()
     await db.refresh(member)
-    return _build_out(member)
+    return _build_out(member, visible_recipe_ids)
 

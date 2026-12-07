@@ -126,6 +126,8 @@ export function RecipesPage({ active, toast }) {
   function openEdit(recipe) {
     setForm({
       id: String(recipe.id),
+      version: recipe.version,
+      visibility: recipe.visibility,
       title: recipe.title || '',
       cooking_method: String(recipe.cooking_method?.id || ''),
       servings: recipe.servings || 4,
@@ -137,7 +139,10 @@ export function RecipesPage({ active, toast }) {
       extra_info: recipe.extra_info || '',
       freezer_friendly: Boolean(recipe.freezer_friendly),
       is_dietary: Boolean(recipe.is_dietary),
-      categories: (recipe.categories || []).map((name) => String(categories.find((item) => item.name === name)?.id || name)).filter(Boolean),
+      categories: recipe.visibility
+        ? []
+        : (recipe.categories || []).map((name) => String(categories.find((item) => item.name === name)?.id || name)).filter(Boolean),
+      scoped_categories: recipe.visibility ? (recipe.categories || []) : [],
       imageFile: null,
       materialFile: null,
       imagePreview: recipe.image_path || '',
@@ -168,7 +173,7 @@ export function RecipesPage({ active, toast }) {
       toast('Заполните ингредиенты для готовки', 'error')
       return
     }
-    if (!form.categories.length) {
+    if (!form.visibility && !form.categories.length) {
       toast('Выберите минимум одну категорию блюда', 'error')
       return
     }
@@ -176,7 +181,7 @@ export function RecipesPage({ active, toast }) {
     try {
       const fd = buildRecipeFormData(form)
       if (form.id) {
-        await api.updateRecipe(form.id, fd)
+        await api.updateRecipe(form.id, fd, form.version)
         toast('Рецепт обновлён! КБЖУ пересчитывается...', 'success')
       } else {
         await api.createRecipe(fd)
@@ -190,10 +195,10 @@ export function RecipesPage({ active, toast }) {
     }
   }
 
-  async function deleteRecipe(recipeId) {
+  async function deleteRecipe(recipeId, version) {
     if (!window.confirm('Удалить рецепт? Это действие нельзя отменить.')) return
     try {
-      await api.deleteRecipe(recipeId)
+      await api.deleteRecipe(recipeId, version)
       setDetailRecipe(null)
       await loadRecipes(search)
       toast('Рецепт удалён', 'success')
@@ -205,7 +210,7 @@ export function RecipesPage({ active, toast }) {
   async function removeAdditionalMaterial(recipeId) {
     if (!window.confirm('Удалить дополнительный материал из рецепта?')) return
     try {
-      const updated = await api.deleteRecipeMaterial(recipeId)
+      const updated = await api.deleteRecipeMaterial(recipeId, detailRecipe?.version)
       setRecipes((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
       setDetailRecipe(updated)
       toast('Дополнительный материал удалён', 'success')
@@ -261,8 +266,8 @@ export function RecipesPage({ active, toast }) {
 
   async function imageFromUrl(url) {
     try {
-      const updated = await api.setImageFromUrl(form.id, url)
-      updateForm({ imagePreview: updated.image_path, imageUrl: '' })
+      const updated = await api.setImageFromUrl(form.id, url, form.version)
+      updateForm({ imagePreview: updated.image_path, imageUrl: '', version: updated.version })
     } catch (error) {
       toast(`Ошибка загрузки изображения: ${error.message}`, 'error')
       throw error
@@ -349,7 +354,7 @@ export function RecipesPage({ active, toast }) {
         recipe={detailRecipe}
         onClose={() => setDetailRecipe(null)}
         onEdit={() => { openEdit(detailRecipe); setDetailRecipe(null) }}
-        onDelete={() => deleteRecipe(detailRecipe.id)}
+        onDelete={() => deleteRecipe(detailRecipe.id, detailRecipe.version)}
         onRecalc={() => recalc(detailRecipe.id)}
         onDownloadMaterial={() => downloadAdditionalMaterial(detailRecipe.id, detailRecipe.additional_material_original_name || 'material.pdf')}
         onRemoveMaterial={() => removeAdditionalMaterial(detailRecipe.id)}

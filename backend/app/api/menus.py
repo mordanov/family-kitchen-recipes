@@ -7,6 +7,10 @@ from sqlalchemy.orm import selectinload
 
 from app.database import get_db
 from app.models import Menu, MenuItem, MenuItemMember, MenuStatus, Recipe, FamilyMember, utcnow
+from app.integrations.miveralta.access import (
+    legacy_recipe_read_clause,
+    principal_for_kitchen_user,
+)
 from app.schemas import (
     MenuCreate,
     MenuOut,
@@ -127,6 +131,53 @@ def _menu_to_out(menu: Menu) -> MenuOut:
     return out
 
 
+async def _authorized_menu_out(menu: Menu, db: AsyncSession, user) -> MenuOut:
+    principal = await principal_for_kitchen_user(db, user.id) if user is not None else None
+    recipe_ids = {
+        recipe_id
+        for item in menu.items
+        for recipe_id in (
+            [item.recipe_id] if item.recipe_id is not None else []
+        ) + [assignment.recipe_id for assignment in item.member_assignments]
+    }
+    if recipe_ids:
+        result = await db.execute(
+            select(Recipe.id).where(
+                Recipe.id.in_(recipe_ids),
+                legacy_recipe_read_clause(principal),
+            )
+        )
+        visible_ids = set(result.scalars().all())
+    else:
+        visible_ids = set()
+
+    for item in menu.items:
+        if item.recipe_id is not None and item.recipe_id not in visible_ids:
+            item.recipe_id = None
+            item.recipe = None
+        item.member_assignments = [
+            assignment
+            for assignment in item.member_assignments
+            if assignment.recipe_id in visible_ids
+        ]
+    out = _menu_to_out(menu)
+    from app.api.recipes import _build_recipe_out
+
+    output_items = {item.id: item for item in out.items}
+    for item in menu.items:
+        output_item = output_items[item.id]
+        if item.recipe is not None:
+            output_item.recipe = _build_recipe_out(item.recipe, {}, principal)
+        output_assignments = {
+            assignment.id: assignment for assignment in output_item.member_assignments
+        }
+        for assignment in item.member_assignments:
+            output_assignment = output_assignments.get(assignment.id)
+            if output_assignment is not None and assignment.recipe is not None:
+                output_assignment.recipe = _build_recipe_out(assignment.recipe, {}, principal)
+    return out
+
+
 @router.get("/", response_model=List[MenuOut])
 async def list_menus(db: AsyncSession = Depends(get_db), _=Depends(get_current_user)):
     result = await db.execute(
@@ -134,7 +185,7 @@ async def list_menus(db: AsyncSession = Depends(get_db), _=Depends(get_current_u
         .options(*_menu_options())
         .order_by(Menu.created_at.desc())
     )
-    return [_menu_to_out(m) for m in result.scalars().all()]
+    return [await _authorized_menu_out(m, db, _) for m in result.scalars().all()]
 
 
 @router.get("/active", response_model=MenuOut)
@@ -148,7 +199,7 @@ async def get_active_menu(db: AsyncSession = Depends(get_db), _=Depends(get_curr
     menu = result.scalars().first()
     if not menu:
         raise HTTPException(status_code=404, detail="No active menu")
-    return _menu_to_out(menu)
+    return await _authorized_menu_out(menu, db, _)
 
 
 @router.post("/", response_model=MenuOut)
@@ -166,7 +217,7 @@ async def create_menu(data: MenuCreate, db: AsyncSession = Depends(get_db), _=De
     result = await db.execute(
         select(Menu).options(*_menu_options()).where(Menu.id == menu.id)
     )
-    return _menu_to_out(result.scalar_one())
+    return await _authorized_menu_out(result.scalar_one(), db, _)
 
 
 @router.get("/{menu_id}", response_model=MenuOut)
@@ -177,7 +228,7 @@ async def get_menu(menu_id: int, db: AsyncSession = Depends(get_db), _=Depends(g
     menu = result.scalar_one_or_none()
     if not menu:
         raise HTTPException(status_code=404, detail="Menu not found")
-    return _menu_to_out(menu)
+    return await _authorized_menu_out(menu, db, _)
 
 
 @router.post("/{menu_id}/items", response_model=MenuOut)
@@ -187,6 +238,8 @@ async def add_menu_item(
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_user),
 ):
+    principal = await principal_for_kitchen_user(db, _.id) if _ is not None else None
+    recipe_access = legacy_recipe_read_clause(principal)
     result = await db.execute(select(Menu).where(Menu.id == menu_id))
     menu = result.scalar_one_or_none()
     if not menu:
@@ -201,7 +254,9 @@ async def add_menu_item(
         raise HTTPException(status_code=400, detail="Нужно указать recipe_id или member_assignments")
 
     if data.recipe_id is not None:
-        rr = await db.execute(select(Recipe).where(Recipe.id == data.recipe_id))
+        rr = await db.execute(
+            select(Recipe.id).where(Recipe.id == data.recipe_id, recipe_access)
+        )
         if not rr.scalar_one_or_none():
             raise HTTPException(status_code=404, detail="Recipe not found")
 
@@ -209,7 +264,9 @@ async def add_menu_item(
         mr = await db.execute(select(FamilyMember).where(FamilyMember.id == asn.member_id))
         if not mr.scalar_one_or_none():
             raise HTTPException(status_code=404, detail=f"Member {asn.member_id} not found")
-        rr = await db.execute(select(Recipe).where(Recipe.id == asn.recipe_id))
+        rr = await db.execute(
+            select(Recipe.id).where(Recipe.id == asn.recipe_id, recipe_access)
+        )
         if not rr.scalar_one_or_none():
             raise HTTPException(status_code=404, detail=f"Recipe {asn.recipe_id} not found")
 
@@ -236,7 +293,7 @@ async def add_menu_item(
     result = await db.execute(
         select(Menu).options(*_menu_options()).where(Menu.id == menu_id)
     )
-    return _menu_to_out(result.scalar_one())
+    return await _authorized_menu_out(result.scalar_one(), db, _)
 
 
 @router.patch("/{menu_id}/items/{item_id}", response_model=MenuOut)
@@ -272,7 +329,7 @@ async def update_menu_item(
     result = await db.execute(
         select(Menu).options(*_menu_options()).where(Menu.id == menu_id)
     )
-    return _menu_to_out(result.scalar_one())
+    return await _authorized_menu_out(result.scalar_one(), db, _)
 
 
 @router.put("/{menu_id}/items/{item_id}/assignments", response_model=MenuOut)
@@ -284,6 +341,8 @@ async def set_item_assignments(
     _=Depends(get_current_user),
 ):
     """Replace all per-member recipe assignments for a menu slot."""
+    principal = await principal_for_kitchen_user(db, _.id) if _ is not None else None
+    recipe_access = legacy_recipe_read_clause(principal)
     result = await db.execute(
         select(MenuItem).where(MenuItem.id == item_id, MenuItem.menu_id == menu_id)
     )
@@ -303,7 +362,9 @@ async def set_item_assignments(
         mr = await db.execute(select(FamilyMember).where(FamilyMember.id == asn.member_id))
         if not mr.scalar_one_or_none():
             raise HTTPException(status_code=404, detail=f"Member {asn.member_id} not found")
-        rr = await db.execute(select(Recipe).where(Recipe.id == asn.recipe_id))
+        rr = await db.execute(
+            select(Recipe.id).where(Recipe.id == asn.recipe_id, recipe_access)
+        )
         if not rr.scalar_one_or_none():
             raise HTTPException(status_code=404, detail=f"Recipe {asn.recipe_id} not found")
         db.add(MenuItemMember(menu_item_id=item_id, member_id=asn.member_id, recipe_id=asn.recipe_id))
@@ -313,7 +374,7 @@ async def set_item_assignments(
     result = await db.execute(
         select(Menu).options(*_menu_options()).where(Menu.id == menu_id)
     )
-    return _menu_to_out(result.scalar_one())
+    return await _authorized_menu_out(result.scalar_one(), db, _)
 
 
 @router.delete("/{menu_id}/items/{item_id}", response_model=MenuOut)
@@ -335,7 +396,7 @@ async def remove_menu_item(
     result = await db.execute(
         select(Menu).options(*_menu_options()).where(Menu.id == menu_id)
     )
-    return _menu_to_out(result.scalar_one())
+    return await _authorized_menu_out(result.scalar_one(), db, _)
 
 
 @router.post("/{menu_id}/close", response_model=MenuOut)
@@ -353,7 +414,7 @@ async def close_menu(menu_id: int, db: AsyncSession = Depends(get_db), _=Depends
     result = await db.execute(
         select(Menu).options(*_menu_options()).where(Menu.id == menu_id)
     )
-    return _menu_to_out(result.scalar_one())
+    return await _authorized_menu_out(result.scalar_one(), db, _)
 
 
 @router.post("/{menu_id}/auto-fill")
@@ -392,7 +453,10 @@ async def auto_fill_menu(
         raise HTTPException(status_code=400, detail="Меню уже содержит блюда. Очистите его перед авто-подбором.")
 
     # ── Load recipes ───────────────────────────────────────────────────────────
-    recipes_result = await db.execute(select(Recipe))
+    principal = await principal_for_kitchen_user(db, _.id) if _ is not None else None
+    recipes_result = await db.execute(
+        select(Recipe).where(legacy_recipe_read_clause(principal))
+    )
     all_recipes: list[Recipe] = list(recipes_result.scalars().all())
     if not all_recipes:
         raise HTTPException(status_code=400, detail="Нет рецептов для подбора")
@@ -439,8 +503,6 @@ async def auto_fill_menu(
             for asn in it.member_assignments:
                 if asn.recipe_id:
                     recent_ids.add(asn.recipe_id)
-
-    _ = global_disliked_ids  # keep explicit naming in current algorithm
 
     def build_pool(
         preferred_set: set[int],
@@ -498,7 +560,10 @@ async def auto_fill_menu(
 
         await db.commit()
         result = await db.execute(select(Menu).options(*_menu_options()).where(Menu.id == menu_id))
-        return {"added": added, "menu": _menu_to_out(result.scalar_one())}
+        return {
+            "added": added,
+            "menu": await _authorized_menu_out(result.scalar_one(), db, _),
+        }
 
     # Meal-slot mode: week x day x meal, with per-member choices
     all_meals = ["breakfast", "lunch", "dinner"]
@@ -583,4 +648,7 @@ async def auto_fill_menu(
 
     await db.commit()
     result = await db.execute(select(Menu).options(*_menu_options()).where(Menu.id == menu_id))
-    return {"added": added, "menu": _menu_to_out(result.scalar_one())}
+    return {
+        "added": added,
+        "menu": await _authorized_menu_out(result.scalar_one(), db, _),
+    }

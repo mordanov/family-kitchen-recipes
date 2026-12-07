@@ -30,11 +30,12 @@ async function handleResponse(response) {
   return null
 }
 
-async function request(method, path, body = null, isFormData = false) {
+async function request(method, path, body = null, isFormData = false, extraHeaders = {}) {
   const headers = {}
   const token = getToken()
   if (token) headers.Authorization = `Bearer ${token}`
   if (!isFormData && body) headers['Content-Type'] = 'application/json'
+  Object.assign(headers, extraHeaders)
 
   const options = { method, headers }
   if (body) {
@@ -84,9 +85,9 @@ export const api = {
   listRecipes: (search = '') => request('GET', `/recipes/${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   getRecipe: (id) => request('GET', `/recipes/${id}`),
   createRecipe: (fd) => request('POST', '/recipes/', fd, true),
-  updateRecipe: (id, fd) => request('PUT', `/recipes/${id}`, fd, true),
-  deleteRecipe: (id) => request('DELETE', `/recipes/${id}`),
-  deleteRecipeMaterial: (id) => request('DELETE', `/recipes/${id}/additional-material`),
+  updateRecipe: (id, fd, version) => request('PUT', `/recipes/${id}`, fd, true, version == null ? {} : { 'If-Match': String(version) }),
+  deleteRecipe: (id, version) => request('DELETE', `/recipes/${id}`, null, false, version == null ? {} : { 'If-Match': String(version) }),
+  deleteRecipeMaterial: (id, version) => request('DELETE', `/recipes/${id}/additional-material`, null, false, version == null ? {} : { 'If-Match': String(version) }),
   downloadRecipeMaterial: (id) => download(`/recipes/${id}/additional-material/download`),
   recalcKbju: (id) => request('POST', `/recipes/${id}/recalculate`),
 
@@ -111,7 +112,8 @@ export const api = {
   removeDislikedRecipe: (memberId, recipeId) => request('DELETE', `/members/${memberId}/disliked/${recipeId}`),
 
   searchRecipeImages: (q) => request('GET', `/recipes/image-search?q=${encodeURIComponent(q)}`),
-  setImageFromUrl: (id, url) => request('POST', `/recipes/${id}/image-from-url`, { url }),
+  setImageFromUrl: (id, url, version) => request('POST', `/recipes/${id}/image-from-url`, { url }, false, version == null ? {} : { 'If-Match': String(version) }),
+  getRecipeAsset: (path) => download(path.replace(/^\/api/, '')),
 
   parseRecipeImages: (files) => {
     const fd = new FormData()

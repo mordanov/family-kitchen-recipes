@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { ConfirmOverlay, Modal, TimeInput } from '../../components'
 import { ImageCropModal } from './ImageCropModal'
 import { RecipeImageSearchModal } from './RecipeImageSearchModal'
+import { useRecipeImage } from './useRecipeImage'
 
 function CategoryCombobox({ categories, selectedIds, onChange, onAddCategory }) {
   const [open, setOpen] = useState(false)
@@ -101,6 +102,7 @@ export function RecipeFormModal({
   onAddCategory,
   onImageFromUrl,
 }) {
+  const imagePreviewSrc = useRecipeImage(form.imagePreview)
   const [cropSrc, setCropSrc] = useState(null)
   const [confirmClose, setConfirmClose] = useState(false)
   const [imageSearchOpen, setImageSearchOpen] = useState(false)
@@ -145,7 +147,7 @@ export function RecipeFormModal({
   }
 
   function openCropExisting() {
-    setCropSrc(form.imagePreview)
+    setCropSrc(imagePreviewSrc)
   }
 
   async function handleImageSearchSelect(url) {
@@ -175,14 +177,41 @@ export function RecipeFormModal({
           <input className="form-control" value={form.title} onChange={(event) => handleChange({ title: event.target.value })} />
         </div>
 
+        {form.visibility ? (
+          <div className="form-group">
+            <label className="form-label" htmlFor="recipe-visibility">Visibility</label>
+            <select
+              id="recipe-visibility"
+              aria-label="Recipe visibility"
+              className="form-control"
+              value={form.visibility}
+              onChange={(event) => handleChange({ visibility: event.target.value })}
+            >
+              <option value="private">Private</option>
+              <option value="family">Family</option>
+            </select>
+          </div>
+        ) : null}
+
         <div className="form-group">
           <label className="form-label">Категория блюда *</label>
-          <CategoryCombobox
-            categories={categories}
-            selectedIds={form.categories}
-            onChange={(ids) => handleChange({ categories: ids })}
-            onAddCategory={onAddCategory}
-          />
+          {form.visibility ? (
+            <input
+              className="form-control"
+              aria-label="Recipe categories"
+              value={(form.scoped_categories || []).join(', ')}
+              onChange={(event) => handleChange({
+                scoped_categories: event.target.value.split(',').map((name) => name.trim()).filter(Boolean),
+              })}
+            />
+          ) : (
+            <CategoryCombobox
+              categories={categories}
+              selectedIds={form.categories}
+              onChange={(ids) => handleChange({ categories: ids })}
+              onAddCategory={onAddCategory}
+            />
+          )}
         </div>
 
         <div className="form-row">
@@ -257,7 +286,7 @@ export function RecipeFormModal({
           <label className="form-label">Фото блюда</label>
           {form.imagePreview ? (
             <div className="image-edit-wrap">
-              <img className="image-preview" src={form.imagePreview} alt="preview" />
+              <img className="image-preview" src={imagePreviewSrc} alt="preview" />
               <div className="image-edit-actions">
                 <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
                   <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handleImageSelect} />

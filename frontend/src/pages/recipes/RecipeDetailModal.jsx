@@ -3,6 +3,7 @@ import React from 'react'
 import { Badge, Modal } from '../../components'
 import { cookingMethodLabel, formatDate, formatMinutes, getRecipeEmoji } from '../../utils'
 import { RecipeMemberFeedback } from './RecipeMemberFeedback'
+import { useRecipeImage } from './useRecipeImage'
 
 export function RecipeDetailModal({
   recipe,
@@ -13,6 +14,9 @@ export function RecipeDetailModal({
   onDownloadMaterial,
   onRemoveMaterial,
 }) {
+  const canEdit = recipe?.can_edit !== false
+  const canDelete = recipe?.can_delete !== false
+  const imageSrc = useRecipeImage(recipe?.image_path)
   return (
     <Modal
       open={Boolean(recipe)}
@@ -21,8 +25,8 @@ export function RecipeDetailModal({
       maxWidth="720px"
       headerActions={recipe ? (
         <>
-          <button className="btn btn-secondary btn-sm" onClick={onEdit}>✏️ Изменить</button>
-          <button className="btn btn-danger btn-sm" onClick={onDelete}>🗑️</button>
+          {canEdit ? <button className="btn btn-secondary btn-sm" onClick={onEdit}>✏️ Изменить</button> : null}
+          {canDelete ? <button className="btn btn-danger btn-sm" onClick={onDelete}>🗑️</button> : null}
         </>
       ) : null}
     >
@@ -30,12 +34,14 @@ export function RecipeDetailModal({
         <>
           <div className="recipe-detail-header">
             <div className="recipe-detail-img">
-              {recipe.image_path ? <img src={recipe.image_path} alt={recipe.title} /> : getRecipeEmoji(recipe.cooking_method)}
+              {imageSrc ? <img src={imageSrc} alt={recipe.title} /> : getRecipeEmoji(recipe.cooking_method)}
             </div>
             <div className="recipe-detail-info">
               <div className="recipe-detail-title">{recipe.title}</div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <Badge className="badge-primary">{cookingMethodLabel(recipe.cooking_method)}</Badge>
+                {recipe.visibility ? <Badge>{recipe.visibility === 'private' ? 'Private' : 'Family'}</Badge> : null}
+                {recipe.owner_label ? <Badge>{recipe.owner_label}</Badge> : null}
                 <Badge>{recipe.servings} порций</Badge>
                 {Number.isFinite(recipe.cooking_time_minutes) ? <Badge>⏱ Общее время: {formatMinutes(recipe.cooking_time_minutes)}</Badge> : null}
                 {Number.isFinite(recipe.active_cooking_time_minutes) ? <Badge>🔥 Активное время: {formatMinutes(recipe.active_cooking_time_minutes)}</Badge> : null}
@@ -53,7 +59,7 @@ export function RecipeDetailModal({
               ) : (
                 <p style={{ marginTop: 12, color: 'var(--c-text-muted)' }}>
                   ⏳ КБЖУ рассчитывается...
-                  <button className="btn btn-secondary btn-sm" style={{ marginLeft: 8 }} onClick={onRecalc}>Пересчитать</button>
+                  {canEdit ? <button className="btn btn-secondary btn-sm" style={{ marginLeft: 8 }} onClick={onRecalc}>Пересчитать</button> : null}
                 </p>
               )}
             </div>
@@ -74,7 +80,7 @@ export function RecipeDetailModal({
               <div className="ingredients-text" style={{ borderColor: 'var(--c-border)' }}>Файл: {recipe.additional_material_original_name || 'material.pdf'}</div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
                 <button className="btn btn-secondary btn-sm" onClick={onDownloadMaterial}>⬇️ Скачать PDF</button>
-                <button className="btn btn-danger btn-sm" onClick={onRemoveMaterial}>🗑️ Удалить материал</button>
+                {canEdit ? <button className="btn btn-danger btn-sm" onClick={onRemoveMaterial}>🗑️ Удалить материал</button> : null}
               </div>
             </>
           ) : null}
