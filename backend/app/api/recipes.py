@@ -12,12 +12,12 @@ import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, UploadFile, File, Form, BackgroundTasks
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
 import aiofiles
 
 from app.database import get_db
-from app.models import Recipe, RecipeCategory, CookingMethodDirectory, FamilyMember
+from app.models import Recipe, RecipeCategory, CookingMethodDirectory, FamilyMember, utcnow
 from app.schemas import RecipeOut, RecipeMemberFeedbackOut, RecipeCreate
 from app.auth import get_current_user
 from app.integrations.miveralta.access import (
@@ -539,11 +539,28 @@ async def image_from_url(
     replacement_image_path = await _download_image_from_url(
         body.url, scoped=recipe.family_id is not None
     )
-    recipe.image_path = replacement_image_path
+    values = {"image_path": replacement_image_path, "updated_at": utcnow()}
     if recipe.family_id is not None:
-        recipe.version += 1
+        values["version"] = Recipe.version + 1
+    query = update(Recipe).where(
+        Recipe.id == recipe_id,
+        legacy_recipe_write_clause(principal),
+    )
+    if recipe.family_id is not None:
+        query = query.where(Recipe.version == int(if_match))
     try:
+        result = await db.execute(
+            query.values(**values)
+            .returning(Recipe.id)
+            .execution_options(synchronize_session=False)
+        )
+        if result.scalar_one_or_none() is None:
+            await db.rollback()
+            _remove_recipe_image_file(replacement_image_path)
+            raise HTTPException(status_code=409, detail="Recipe version conflict")
         await db.commit()
+    except HTTPException:
+        raise
     except Exception:
         await db.rollback()
         _remove_recipe_image_file(replacement_image_path)

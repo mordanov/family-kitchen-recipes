@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from uuid import uuid4
 
@@ -5,6 +6,7 @@ import pytest
 import pytest_asyncio
 from fastapi import Depends, FastAPI, Request
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app import models
 from app.auth import get_current_user
@@ -214,6 +216,92 @@ async def test_failed_image_replacement_preserves_existing_scoped_asset(
     assert existing_file.read_bytes() == b"current-image"
     await session.refresh(recipe)
     assert recipe.image_path == "/scoped-assets/existing.png"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_image_replacements_with_same_version_conflict_and_clean_staged_image(
+    session, scoped_users, monkeypatch, tmp_path
+):
+    previous_file = tmp_path / "previous.png"
+    previous_file.write_bytes(b"previous")
+    recipe = models.Recipe(
+        title="Scoped image",
+        ingredients="[]",
+        recipe="[]",
+        shopping_list="",
+        servings=4,
+        family_id=str(scoped_users["family_id"]),
+        owner_member_id=str(scoped_users["owner_member"]),
+        visibility="private",
+        version=1,
+        image_path="/scoped-assets/previous.png",
+    )
+    session.add(recipe)
+    await session.commit()
+    await session.refresh(recipe)
+
+    session_factory = async_sessionmaker(session.bind, expire_on_commit=False)
+    loser_checked_version = asyncio.Event()
+    release_loser = asyncio.Event()
+    staged_paths = {}
+    loser_session = None
+
+    async def download(url, *, scoped=False):
+        key = url.rsplit("/", 1)[-1]
+        staged_file = tmp_path / f"{key}.png"
+        staged_file.write_bytes(key.encode())
+        staged_paths[key] = f"/scoped-assets/{key}.png"
+        if key == "winner":
+            await loser_checked_version.wait()
+        else:
+            await loser_session.commit()
+            loser_checked_version.set()
+            await release_loser.wait()
+        return staged_paths[key]
+
+    def remove_image(image_path):
+        if image_path:
+            staged_file = tmp_path / Path(image_path).name
+            if staged_file.exists():
+                staged_file.unlink()
+
+    monkeypatch.setattr(recipes, "_download_image_from_url", download)
+    monkeypatch.setattr(recipes, "_remove_recipe_image_file", remove_image)
+
+    async with session_factory() as winner_db, session_factory() as loser_db:
+        loser_session = loser_db
+        winner_task = asyncio.create_task(
+            recipes.image_from_url(
+                recipe.id,
+                recipes.ImageFromUrlRequest(url="https://images.example/winner"),
+                if_match="1",
+                db=winner_db,
+                _=scoped_users["owner"],
+            )
+        )
+        loser_task = asyncio.create_task(
+            recipes.image_from_url(
+                recipe.id,
+                recipes.ImageFromUrlRequest(url="https://images.example/loser"),
+                if_match="1",
+                db=loser_db,
+                _=scoped_users["owner"],
+            )
+        )
+        await loser_checked_version.wait()
+        winner_response = await winner_task
+        release_loser.set()
+        with pytest.raises(recipes.HTTPException) as conflict:
+            await loser_task
+
+    assert winner_response.version == 2
+    assert conflict.value.status_code == 409
+    await session.refresh(recipe)
+    assert recipe.version == 2
+    assert recipe.image_path == staged_paths["winner"]
+    assert not previous_file.exists()
+    assert (tmp_path / "winner.png").exists()
+    assert not (tmp_path / "loser.png").exists()
 
 
 @pytest.mark.asyncio
