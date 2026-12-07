@@ -1,5 +1,6 @@
 import asyncio
 import ipaddress
+import json
 import os
 import socket
 import uuid
@@ -8,7 +9,7 @@ from typing import List, Optional
 from urllib.parse import urlparse
 from pydantic import BaseModel, ValidationError
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks
+from fastapi import APIRouter, Depends, Header, HTTPException, UploadFile, File, Form, BackgroundTasks
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -19,12 +20,18 @@ from app.database import get_db
 from app.models import Recipe, RecipeCategory, CookingMethodDirectory, FamilyMember
 from app.schemas import RecipeOut, RecipeMemberFeedbackOut, RecipeCreate
 from app.auth import get_current_user
+from app.integrations.miveralta.access import (
+    legacy_recipe_read_clause,
+    legacy_recipe_write_clause,
+    principal_for_kitchen_user,
+)
 from app.services.kbju import calculate_kbju
 from app.services import search as search_svc
 
 router = APIRouter()
 UPLOAD_DIR = "/app/uploads"
 DOCUMENTS_DIR = "/app/documents"
+SCOPED_ASSETS_DIR = "/app/scoped-assets"
 
 
 def _validate_pdf_upload(material: UploadFile) -> None:
@@ -52,16 +59,18 @@ def _remove_additional_material_file(material_path: Optional[str]) -> None:
         os.remove(old_material_path)
 
 
-async def _save_pdf_upload(material: UploadFile) -> tuple[str, str]:
+async def _save_pdf_upload(material: UploadFile, *, scoped: bool = False) -> tuple[str, str]:
     _validate_pdf_upload(material)
     original_name = _normalize_original_material_name(material.filename)
     filename = f"{uuid.uuid4()}.pdf"
-    filepath = os.path.join(DOCUMENTS_DIR, filename)
-    os.makedirs(DOCUMENTS_DIR, exist_ok=True)
+    target_dir = SCOPED_ASSETS_DIR if scoped else DOCUMENTS_DIR
+    virtual_dir = "/scoped-assets" if scoped else "/documents"
+    filepath = os.path.join(target_dir, filename)
+    os.makedirs(target_dir, exist_ok=True)
     async with aiofiles.open(filepath, "wb") as f:
         content = await material.read()
         await f.write(content)
-    return f"/documents/{filename}", original_name
+    return f"{virtual_dir}/{filename}", original_name
 
 
 async def _collect_feedback_by_recipe(db: AsyncSession):
@@ -98,10 +107,76 @@ async def _collect_feedback_by_recipe(db: AsyncSession):
     return {recipe_id: list(member_map.values()) for recipe_id, member_map in feedback_by_recipe.items()}
 
 
-def _build_recipe_out(recipe: Recipe, feedback_by_recipe: dict[int, list[RecipeMemberFeedbackOut]]) -> RecipeOut:
+def _build_recipe_out(
+    recipe: Recipe,
+    feedback_by_recipe: dict[int, list[RecipeMemberFeedbackOut]],
+    principal=None,
+) -> RecipeOut:
     data = RecipeOut.model_validate(recipe)
     data.member_feedback = feedback_by_recipe.get(recipe.id, [])
+    data.visibility = recipe.visibility
+    if recipe.family_id is not None:
+        ingredients = json.loads(recipe.ingredients or "[]")
+        instructions = json.loads(recipe.recipe or "[]")
+        data.ingredients = "\n".join(
+            " ".join(
+                str(part)
+                for part in (item.get("quantity"), item.get("unit"), item.get("name"))
+                if part
+            )
+            for item in ingredients
+        )
+        data.recipe = "\n".join(instructions)
+        data.categories = json.loads(recipe.integration_categories or "[]")
+        data.extra_info = recipe.integration_description
+        data.source_url = recipe.source_url
+        data.attribution = recipe.attribution
+        is_owner = bool(
+            principal
+            and recipe.family_id == str(principal.family_id)
+            and recipe.owner_member_id == str(principal.member_id)
+        )
+        data.owner_label = "You" if is_owner else "Family member"
+        data.can_edit = is_owner
+        data.can_delete = is_owner
+        if recipe.image_path:
+            data.image_path = f"/api/recipes/{recipe.id}/assets/image"
+        if recipe.additional_material_path:
+            data.additional_material_path = f"/api/recipes/{recipe.id}/assets/pdf"
     return data
+
+
+def _check_scoped_if_match(recipe: Recipe, if_match: Optional[str]) -> None:
+    if recipe.family_id is None:
+        return
+    if if_match is None:
+        raise HTTPException(status_code=428, detail="If-Match is required for scoped recipes")
+    if not if_match.isdecimal():
+        raise HTTPException(status_code=400, detail="If-Match must be an integer version")
+    if int(if_match) != recipe.version:
+        raise HTTPException(status_code=409, detail="Recipe version conflict")
+
+
+async def _load_legacy_recipe(
+    db: AsyncSession,
+    recipe_id: int,
+    user,
+    *,
+    owner_only: bool = False,
+) -> tuple[Recipe, object]:
+    principal = await principal_for_kitchen_user(db, user.id) if user is not None else None
+    clause = (
+        legacy_recipe_write_clause(principal)
+        if owner_only
+        else legacy_recipe_read_clause(principal)
+    )
+    result = await db.execute(
+        select(Recipe).options(selectinload(Recipe.categories)).where(Recipe.id == recipe_id, clause)
+    )
+    recipe = result.scalar_one_or_none()
+    if recipe is None:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return recipe, principal
 
 
 def _validate_recipe_payload(payload: dict) -> RecipeCreate:
@@ -147,7 +222,7 @@ class ImageFromUrlRequest(BaseModel):
     url: str
 
 
-async def _download_image_from_url(url: str) -> str:
+async def _download_image_from_url(url: str, *, scoped: bool = False) -> str:
     """Download an image from a URL, save to UPLOAD_DIR, return /uploads/<filename> path."""
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
@@ -181,12 +256,14 @@ async def _download_image_from_url(url: str) -> str:
     ext = ext_map.get(content_type, ".jpg")
 
     filename = f"{uuid.uuid4()}{ext}"
-    filepath = os.path.join(UPLOAD_DIR, filename)
-    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    target_dir = SCOPED_ASSETS_DIR if scoped else UPLOAD_DIR
+    virtual_dir = "/scoped-assets" if scoped else "/uploads"
+    filepath = os.path.join(target_dir, filename)
+    os.makedirs(target_dir, exist_ok=True)
     async with aiofiles.open(filepath, "wb") as f:
         await f.write(resp.content)
 
-    return f"/uploads/{filename}"
+    return f"{virtual_dir}/{filename}"
 
 
 async def run_kbju_calculation(recipe_id: int, db_url: str):
@@ -243,18 +320,27 @@ async def list_recipes(
     _=Depends(get_current_user),
     search: Optional[str] = None,
 ):
+    principal = await principal_for_kitchen_user(db, _.id) if _ is not None else None
+    access_clause = legacy_recipe_read_clause(principal)
     if search:
-        ids = await search_svc.search_recipes(search)
+        ids = await search_svc.search_recipes(
+            search,
+            family_id=str(principal.family_id) if principal else None,
+            owner_member_id=str(principal.member_id) if principal else None,
+            legacy_shared=True,
+        )
         if not ids:
             return []
         id_order = {rid: pos for pos, rid in enumerate(ids)}
-        result = await db.execute(select(Recipe).where(Recipe.id.in_(ids)))
+        result = await db.execute(select(Recipe).where(Recipe.id.in_(ids), access_clause))
         recipes = sorted(result.scalars().all(), key=lambda r: id_order.get(r.id, len(ids)))
     else:
-        result = await db.execute(select(Recipe).order_by(Recipe.updated_at.desc()))
+        result = await db.execute(
+            select(Recipe).where(access_clause).order_by(Recipe.updated_at.desc())
+        )
         recipes = result.scalars().all()
     feedback_by_recipe = await _collect_feedback_by_recipe(db)
-    return [_build_recipe_out(recipe, feedback_by_recipe) for recipe in recipes]
+    return [_build_recipe_out(recipe, feedback_by_recipe, principal) for recipe in recipes]
 
 
 @router.post("/", response_model=RecipeOut)
@@ -434,35 +520,37 @@ async def search_images(q: str, _=Depends(get_current_user)):
 async def image_from_url(
     recipe_id: int,
     body: ImageFromUrlRequest,
+    if_match: Optional[str] = Header(default=None, alias="If-Match"),
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_user),
 ):
-    result = await db.execute(select(Recipe).where(Recipe.id == recipe_id))
-    recipe = result.scalar_one_or_none()
-    if not recipe:
-        raise HTTPException(status_code=404, detail="Recipe not found")
+    recipe, principal = await _load_legacy_recipe(db, recipe_id, _, owner_only=True)
+    _check_scoped_if_match(recipe, if_match)
 
     if recipe.image_path:
         old_path = "/app" + recipe.image_path
         if os.path.exists(old_path):
             os.remove(old_path)
 
-    recipe.image_path = await _download_image_from_url(body.url)
+    recipe.image_path = await _download_image_from_url(body.url, scoped=recipe.family_id is not None)
+    if recipe.family_id is not None:
+        recipe.version += 1
     await db.commit()
     await db.refresh(recipe)
 
     feedback_by_recipe = await _collect_feedback_by_recipe(db)
-    return _build_recipe_out(recipe, feedback_by_recipe)
+    return _build_recipe_out(recipe, feedback_by_recipe, principal)
 
 
 @router.get("/{recipe_id}", response_model=RecipeOut)
-async def get_recipe(recipe_id: int, db: AsyncSession = Depends(get_db), _=Depends(get_current_user)):
-    result = await db.execute(select(Recipe).where(Recipe.id == recipe_id))
-    recipe = result.scalar_one_or_none()
-    if not recipe:
-        raise HTTPException(status_code=404, detail="Recipe not found")
+async def get_recipe(
+    recipe_id: int,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(get_current_user),
+):
+    recipe, principal = await _load_legacy_recipe(db, recipe_id, _)
     feedback_by_recipe = await _collect_feedback_by_recipe(db)
-    return _build_recipe_out(recipe, feedback_by_recipe)
+    return _build_recipe_out(recipe, feedback_by_recipe, principal)
 
 
 @router.put("/{recipe_id}", response_model=RecipeOut)
@@ -470,7 +558,8 @@ async def update_recipe(
     recipe_id: int,
     background_tasks: BackgroundTasks,
     title: str = Form(...),
-    categories: List[int] = Form(...),
+    categories: List[int] = Form(default=[]),
+    scoped_categories: Optional[str] = Form(default=None),
     ingredients: str = Form(default=""),
     recipe: str = Form(default=""),
     shopping_list: str = Form(default=""),
@@ -487,13 +576,31 @@ async def update_recipe(
     additional_material: Optional[UploadFile] = File(default=None),
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_user),
+    if_match: Optional[str] = Header(default=None, alias="If-Match"),
 ):
-    result = await db.execute(select(Recipe).where(Recipe.id == recipe_id))
-    db_recipe = result.scalar_one_or_none()
-    if not db_recipe:
-        raise HTTPException(status_code=404, detail="Recipe not found")
+    db_recipe, principal = await _load_legacy_recipe(
+        db, recipe_id, _, owner_only=True
+    )
+    _check_scoped_if_match(db_recipe, if_match)
 
-    category_objs = await _resolve_categories(db, categories)
+    if db_recipe.family_id is None:
+        category_objs = await _resolve_categories(db, categories)
+    else:
+        category_objs = []
+        if scoped_categories is not None:
+            try:
+                scoped_category_names = json.loads(scoped_categories)
+            except json.JSONDecodeError as exc:
+                raise HTTPException(status_code=422, detail="Invalid scoped categories") from exc
+            if (
+                not isinstance(scoped_category_names, list)
+                or len(scoped_category_names) > 50
+                or any(not isinstance(name, str) or not name.strip() or len(name) > 100 for name in scoped_category_names)
+            ):
+                raise HTTPException(status_code=422, detail="Invalid scoped categories")
+            db_recipe.integration_categories = json.dumps(
+                [name.strip() for name in scoped_category_names], ensure_ascii=False
+            )
     method_obj = await _resolve_cooking_method(db, cooking_method)
 
     if image and image.filename:
@@ -503,17 +610,22 @@ async def update_recipe(
                 os.remove(old_path)
         ext = os.path.splitext(image.filename)[1].lower()
         filename = f"{uuid.uuid4()}{ext}"
-        filepath = os.path.join(UPLOAD_DIR, filename)
+        target_dir = SCOPED_ASSETS_DIR if db_recipe.family_id is not None else UPLOAD_DIR
+        virtual_dir = "/scoped-assets" if db_recipe.family_id is not None else "/uploads"
+        filepath = os.path.join(target_dir, filename)
+        os.makedirs(target_dir, exist_ok=True)
         async with aiofiles.open(filepath, 'wb') as f:
             content = await image.read()
             await f.write(content)
-        db_recipe.image_path = f"/uploads/{filename}"
+        db_recipe.image_path = f"{virtual_dir}/{filename}"
     elif isinstance(image_url, str) and image_url:
         if db_recipe.image_path:
             old_path = "/app" + db_recipe.image_path
             if os.path.exists(old_path):
                 os.remove(old_path)
-        db_recipe.image_path = await _download_image_from_url(image_url)
+        db_recipe.image_path = await _download_image_from_url(
+            image_url, scoped=db_recipe.family_id is not None
+        )
     elif remove_image == "true" and db_recipe.image_path:
         old_path = "/app" + db_recipe.image_path
         if os.path.exists(old_path):
@@ -525,7 +637,9 @@ async def update_recipe(
         (
             db_recipe.additional_material_path,
             db_recipe.additional_material_original_name,
-        ) = await _save_pdf_upload(additional_material)
+        ) = await _save_pdf_upload(
+            additional_material, scoped=db_recipe.family_id is not None
+        )
 
     payload = _validate_recipe_payload(
         {
@@ -543,9 +657,20 @@ async def update_recipe(
     )
 
     db_recipe.title = payload.title
-    db_recipe.categories = category_objs
-    db_recipe.ingredients = payload.ingredients
-    db_recipe.recipe = payload.recipe if payload.recipe else None
+    if db_recipe.family_id is None:
+        db_recipe.categories = category_objs
+        db_recipe.ingredients = payload.ingredients
+        db_recipe.recipe = payload.recipe if payload.recipe else None
+    else:
+        db_recipe.ingredients = json.dumps(
+            [{"name": line.strip()} for line in payload.ingredients.splitlines() if line.strip()],
+            ensure_ascii=False,
+        )
+        db_recipe.recipe = json.dumps(
+            [line.strip() for line in (payload.recipe or "").splitlines() if line.strip()],
+            ensure_ascii=False,
+        )
+        db_recipe.integration_description = payload.extra_info or None
     db_recipe.shopping_list = payload.shopping_list
     db_recipe.cooking_method = method_obj
     db_recipe.servings = payload.servings
@@ -555,24 +680,41 @@ async def update_recipe(
     db_recipe.is_dietary = payload.is_dietary
     db_recipe.extra_info = payload.extra_info if payload.extra_info else None
     db_recipe.kbju_calculated = False  # Reset, will recalculate
+    if db_recipe.family_id is not None:
+        db_recipe.version += 1
 
     await db.commit()
     await db.refresh(db_recipe)
 
     from app.config import settings
     background_tasks.add_task(run_kbju_calculation, db_recipe.id, settings.DATABASE_URL)
-    background_tasks.add_task(search_svc.bg_index_recipe, db_recipe.id, db_recipe.title, db_recipe.ingredients or "", db_recipe.recipe or "")
+    background_tasks.add_task(
+        search_svc.bg_index_recipe,
+        db_recipe.id,
+        db_recipe.title,
+        db_recipe.ingredients or "",
+        db_recipe.recipe or "",
+        family_id=db_recipe.family_id,
+        owner_member_id=db_recipe.owner_member_id,
+        visibility=db_recipe.visibility,
+    )
 
     feedback_by_recipe = await _collect_feedback_by_recipe(db)
-    return _build_recipe_out(db_recipe, feedback_by_recipe)
+    return _build_recipe_out(db_recipe, feedback_by_recipe, principal)
 
 
 @router.delete("/{recipe_id}")
-async def delete_recipe(recipe_id: int, background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_db), _=Depends(get_current_user)):
-    result = await db.execute(select(Recipe).where(Recipe.id == recipe_id))
-    recipe = result.scalar_one_or_none()
-    if not recipe:
-        raise HTTPException(status_code=404, detail="Recipe not found")
+async def delete_recipe(
+    recipe_id: int,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(get_current_user),
+    if_match: Optional[str] = Header(default=None, alias="If-Match"),
+):
+    recipe, _principal = await _load_legacy_recipe(
+        db, recipe_id, _, owner_only=True
+    )
+    _check_scoped_if_match(recipe, if_match)
     if recipe.image_path:
         old_path = "/app" + recipe.image_path
         if os.path.exists(old_path):
@@ -589,20 +731,23 @@ async def delete_additional_material(
     recipe_id: int,
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_user),
+    if_match: Optional[str] = Header(default=None, alias="If-Match"),
 ):
-    result = await db.execute(select(Recipe).where(Recipe.id == recipe_id))
-    recipe = result.scalar_one_or_none()
-    if not recipe:
-        raise HTTPException(status_code=404, detail="Recipe not found")
+    recipe, principal = await _load_legacy_recipe(
+        db, recipe_id, _, owner_only=True
+    )
+    _check_scoped_if_match(recipe, if_match)
 
     _remove_additional_material_file(recipe.additional_material_path)
     recipe.additional_material_path = None
     recipe.additional_material_original_name = None
+    if recipe.family_id is not None:
+        recipe.version += 1
     await db.commit()
     await db.refresh(recipe)
 
     feedback_by_recipe = await _collect_feedback_by_recipe(db)
-    return _build_recipe_out(recipe, feedback_by_recipe)
+    return _build_recipe_out(recipe, feedback_by_recipe, principal)
 
 
 @router.get("/{recipe_id}/additional-material/download")
@@ -611,10 +756,7 @@ async def download_additional_material(
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_user),
 ):
-    result = await db.execute(select(Recipe).where(Recipe.id == recipe_id))
-    recipe = result.scalar_one_or_none()
-    if not recipe:
-        raise HTTPException(status_code=404, detail="Recipe not found")
+    recipe, _principal = await _load_legacy_recipe(db, recipe_id, _)
     if not recipe.additional_material_path:
         raise HTTPException(status_code=404, detail="Дополнительный материал не найден")
 
@@ -626,9 +768,49 @@ async def download_additional_material(
     return FileResponse(file_path, media_type="application/pdf", filename=download_name)
 
 
+@router.get("/{recipe_id}/assets/{asset_kind}")
+async def get_recipe_asset(
+    recipe_id: int,
+    asset_kind: str,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(get_current_user),
+):
+    recipe, _principal = await _load_legacy_recipe(db, recipe_id, _)
+    if asset_kind == "image":
+        asset_path = recipe.image_path
+        media_type = None
+    elif asset_kind == "pdf":
+        asset_path = recipe.additional_material_path
+        media_type = "application/pdf"
+    else:
+        raise HTTPException(status_code=404, detail="Asset not found")
+
+    prefix = "/scoped-assets/"
+    if not asset_path or not asset_path.startswith(prefix):
+        raise HTTPException(status_code=404, detail="Asset not found")
+    filename = asset_path[len(prefix):]
+    if not filename or os.path.basename(filename) != filename:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    asset_root = os.path.realpath(SCOPED_ASSETS_DIR)
+    file_path = os.path.realpath(os.path.join(asset_root, filename))
+    if os.path.commonpath((asset_root, file_path)) != asset_root or not os.path.isfile(file_path):
+        raise HTTPException(status_code=404, detail="Asset not found")
+    download_name = (
+        _normalize_original_material_name(recipe.additional_material_original_name)
+        if asset_kind == "pdf"
+        else None
+    )
+    return FileResponse(file_path, media_type=media_type, filename=download_name)
+
+
 @router.get("/{recipe_id}/kbju-status")
-async def kbju_status(recipe_id: int, db: AsyncSession = Depends(get_db), _=Depends(get_current_user)):
+async def kbju_status(
+    recipe_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
     """Lightweight endpoint for polling KBJU calculation status."""
+    await _load_legacy_recipe(db, recipe_id, current_user)
     result = await db.execute(
         select(Recipe.kbju_calculated, Recipe.calories, Recipe.proteins, Recipe.fats, Recipe.carbs)
         .where(Recipe.id == recipe_id)
@@ -652,10 +834,9 @@ async def recalculate_kbju(
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_user),
 ):
-    result = await db.execute(select(Recipe).where(Recipe.id == recipe_id))
-    recipe = result.scalar_one_or_none()
-    if not recipe:
-        raise HTTPException(status_code=404, detail="Recipe not found")
+    recipe, _principal = await _load_legacy_recipe(
+        db, recipe_id, _, owner_only=True
+    )
     recipe.kbju_calculated = False
     await db.commit()
     from app.config import settings

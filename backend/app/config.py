@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     USER2_PASSWORD: str = "password2"
     SERVICE_USER_NAME: str = "kitchen_service"
     SERVICE_USER_PASSWORD: str = "service_password"
+    MIVERALTA_SERVICE_TOKEN: str = ""
+    KITCHEN_PUBLIC_URL: str = ""
     MEILISEARCH_URL: str = "http://meilisearch:7700"
     MEILISEARCH_KEY: str = "changeme-in-production"
 

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, Float, Boolean, DateTime, Date, ForeignKey, Enum as SAEnum, Table
+from sqlalchemy import Column, Integer, String, Text, Float, Boolean, DateTime, Date, ForeignKey, Enum as SAEnum, Table, Uuid
 from sqlalchemy.orm import relationship
 from datetime import datetime, UTC
 import enum
@@ -47,6 +47,36 @@ class User(Base):
     created_at = Column(DateTime, default=utcnow)
 
 
+class MiveraltaMemberMapping(Base):
+    __tablename__ = "miveralta_member_mappings"
+    id = Column(Integer, primary_key=True)
+    family_id = Column(Uuid(as_uuid=False), nullable=False)
+    member_id = Column(Uuid(as_uuid=False), nullable=False)
+    kitchen_user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("family_id", "member_id", name="uq_miveralta_family_member"),
+        UniqueConstraint("kitchen_user_id", name="uq_miveralta_kitchen_user"),
+    )
+
+
+class MiveraltaIdempotencyRecord(Base):
+    __tablename__ = "miveralta_idempotency_records"
+    id = Column(Integer, primary_key=True)
+    family_id = Column(Uuid(as_uuid=False), nullable=False)
+    member_id = Column(Uuid(as_uuid=False), nullable=False)
+    idempotency_key = Column(Uuid(as_uuid=False), nullable=False)
+    request_hash = Column(String(64), nullable=False)
+    recipe_id = Column(Integer, nullable=False)
+    response_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("family_id", "member_id", "idempotency_key", name="uq_miveralta_idempotency"),
+    )
+
+
 class Recipe(Base):
     __tablename__ = "recipes"
     id = Column(Integer, primary_key=True)
@@ -71,6 +101,14 @@ class Recipe(Base):
     additional_material_original_name = Column(String(255), nullable=True)
     extra_info = Column(Text, nullable=True)
     image_path = Column(String(500), nullable=True)
+    family_id = Column(Uuid(as_uuid=False), nullable=True)
+    owner_member_id = Column(Uuid(as_uuid=False), nullable=True)
+    visibility = Column(String(20), nullable=True)
+    version = Column(Integer, nullable=False, default=1, server_default="1")
+    integration_description = Column(Text, nullable=True)
+    integration_categories = Column(Text, nullable=True)
+    source_url = Column(String(2_000), nullable=True)
+    attribution = Column(Text, nullable=True)
 
     # KBJU per serving (auto-calculated)
     calories = Column(Float, nullable=True)

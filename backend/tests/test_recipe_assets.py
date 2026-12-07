@@ -1,0 +1,317 @@
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+import pytest_asyncio
+from fastapi import Depends, FastAPI, Request
+from httpx import ASGITransport, AsyncClient
+
+from app import models
+from app.auth import get_current_user
+from app.database import get_db
+from app.api import members, menus, recipes
+
+
+app = FastAPI()
+app.include_router(recipes.router, prefix="/api/recipes")
+app.include_router(menus.router, prefix="/api/menus")
+app.include_router(members.router, prefix="/api/members")
+
+
+@pytest_asyncio.fixture
+async def kitchen_client(session, scoped_users, monkeypatch, tmp_path):
+    async def override_db():
+        yield session
+
+    async def user_from_test_header(request: Request):
+        user_id = int(request.headers["X-Kitchen-User-ID"])
+        return await session.get(models.User, user_id)
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_user] = user_from_test_header
+    monkeypatch.setattr(recipes, "SCOPED_ASSETS_DIR", str(tmp_path))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        yield client
+    app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def scoped_users(session):
+    family_id = uuid4()
+    owner_member = uuid4()
+    peer_member = uuid4()
+    foreign_family = uuid4()
+    foreign_member = uuid4()
+    users = [
+        models.User(username=f"asset-owner-{uuid4()}", hashed_password="hash"),
+        models.User(username=f"asset-peer-{uuid4()}", hashed_password="hash"),
+        models.User(username=f"asset-foreign-{uuid4()}", hashed_password="hash"),
+    ]
+    session.add_all(users)
+    await session.flush()
+    for user, scope_family, scope_member in (
+        (users[0], family_id, owner_member),
+        (users[1], family_id, peer_member),
+        (users[2], foreign_family, foreign_member),
+    ):
+        session.add(
+            models.MiveraltaMemberMapping(
+                family_id=str(scope_family),
+                member_id=str(scope_member),
+                kitchen_user_id=user.id,
+            )
+        )
+    await session.commit()
+    return {
+        "family_id": family_id,
+        "owner_member": owner_member,
+        "peer_member": peer_member,
+        "foreign_family": foreign_family,
+        "foreign_member": foreign_member,
+        "owner": users[0],
+        "peer": users[1],
+        "foreign": users[2],
+    }
+
+
+def _headers(user):
+    return {"X-Kitchen-User-ID": str(user.id)}
+
+
+@pytest.mark.asyncio
+async def test_direct_and_search_reads_recheck_recipe_visibility(kitchen_client, session, scoped_users, monkeypatch):
+    owner = scoped_users["owner"]
+    family_peer = scoped_users["peer"]
+    foreign = scoped_users["foreign"]
+    private = models.Recipe(
+        title="Private",
+        ingredients="[]",
+        recipe="[]",
+        shopping_list="",
+        servings=4,
+        family_id=str(scoped_users["family_id"]),
+        owner_member_id=str(scoped_users["owner_member"]),
+        visibility="private",
+    )
+    family = models.Recipe(
+        title="Family",
+        ingredients="[]",
+        recipe="[]",
+        shopping_list="",
+        servings=4,
+        family_id=str(scoped_users["family_id"]),
+        owner_member_id=str(scoped_users["owner_member"]),
+        visibility="family",
+    )
+    legacy = models.Recipe(title="Legacy", ingredients="water", shopping_list="water", servings=4)
+    session.add_all([private, family, legacy])
+    await session.commit()
+    await session.refresh(private)
+    await session.refresh(family)
+
+    assert (await kitchen_client.get(f"/api/recipes/{private.id}", headers=_headers(owner))).status_code == 200
+    assert (await kitchen_client.get(f"/api/recipes/{private.id}", headers=_headers(family_peer))).status_code == 404
+    assert (await kitchen_client.get(f"/api/recipes/{private.id}", headers=_headers(foreign))).status_code == 404
+
+    monkeypatch.setattr(
+        recipes.search_svc,
+        "search_recipes",
+        lambda *args, **kwargs: _return_ids([private.id, family.id, legacy.id]),
+    )
+    listed = await kitchen_client.get("/api/recipes/?search=recipe", headers=_headers(family_peer))
+    assert [item["title"] for item in listed.json()] == ["Family", "Legacy"]
+
+
+async def _return_ids(ids):
+    return ids
+
+
+@pytest.mark.asyncio
+async def test_scoped_image_and_pdf_assets_are_not_public_and_require_visibility(
+    kitchen_client, session, scoped_users, tmp_path
+):
+    image = tmp_path / "image.png"
+    pdf = tmp_path / "recipe.pdf"
+    image.write_bytes(b"private-image")
+    pdf.write_bytes(b"%PDF-private")
+    recipe = models.Recipe(
+        title="Scoped assets",
+        ingredients="[]",
+        recipe="[]",
+        shopping_list="",
+        servings=4,
+        family_id=str(scoped_users["family_id"]),
+        owner_member_id=str(scoped_users["owner_member"]),
+        visibility="private",
+        image_path="/scoped-assets/image.png",
+        additional_material_path="/scoped-assets/recipe.pdf",
+    )
+    session.add(recipe)
+    await session.commit()
+    await session.refresh(recipe)
+
+    image_url = f"/api/recipes/{recipe.id}/assets/image"
+    pdf_url = f"/api/recipes/{recipe.id}/assets/pdf"
+    owner_headers = _headers(scoped_users["owner"])
+    peer_headers = _headers(scoped_users["peer"])
+    foreign_headers = _headers(scoped_users["foreign"])
+
+    assert (await kitchen_client.get(image_url, headers=owner_headers)).content == b"private-image"
+    assert (await kitchen_client.get(pdf_url, headers=owner_headers)).content == b"%PDF-private"
+    for url in (image_url, pdf_url):
+        assert (await kitchen_client.get(url, headers=peer_headers)).status_code == 404
+        assert (await kitchen_client.get(url, headers=foreign_headers)).status_code == 404
+    assert (await kitchen_client.get("/scoped-assets/image.png")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_menu_projection_excludes_private_recipe_and_its_kbju_for_family_peer(
+    kitchen_client, session, scoped_users
+):
+    private = models.Recipe(
+        title="Private",
+        ingredients="secret",
+        recipe="instructions",
+        shopping_list="secret",
+        servings=1,
+        calories=999,
+        family_id=str(scoped_users["family_id"]),
+        owner_member_id=str(scoped_users["owner_member"]),
+        visibility="private",
+    )
+    family = models.Recipe(
+        title="Family",
+        ingredients='[{"name":"shared","quantity":"1","unit":"cup"}]',
+        recipe='["Cook it"]',
+        shopping_list="",
+        servings=1,
+        calories=100,
+        family_id=str(scoped_users["family_id"]),
+        owner_member_id=str(scoped_users["owner_member"]),
+        visibility="family",
+        integration_categories='["Dinner"]',
+    )
+    menu = models.Menu(title="Week", weeks=1, status=models.MenuStatus.active)
+    session.add_all([private, family, menu])
+    await session.commit()
+    await session.refresh(private)
+    await session.refresh(family)
+    await session.refresh(menu)
+    session.add_all(
+        [
+            models.MenuItem(menu_id=menu.id, recipe_id=private.id, position=0, week_number=1),
+            models.MenuItem(menu_id=menu.id, recipe_id=family.id, position=1, week_number=1),
+        ]
+    )
+    await session.commit()
+
+    response = await kitchen_client.get(f"/api/menus/{menu.id}", headers=_headers(scoped_users["peer"]))
+    data = response.json()
+    assert response.status_code == 200
+    assert [item["recipe"]["title"] for item in data["items"] if item.get("recipe")] == ["Family"]
+    assert data["kbju_summary"]["total"]["calories"] == 100
+    visible_recipe = next(item["recipe"] for item in data["items"] if item.get("recipe"))
+    assert visible_recipe["ingredients"] == "1 cup shared"
+    assert visible_recipe["recipe"] == "Cook it"
+    assert visible_recipe["categories"] == ["Dinner"]
+    assert visible_recipe["can_edit"] is False
+    assert visible_recipe["can_delete"] is False
+
+
+@pytest.mark.asyncio
+async def test_member_recipe_feedback_does_not_expose_or_assign_private_recipe_ids(
+    kitchen_client, session, scoped_users
+):
+    private = models.Recipe(
+        title="Private",
+        ingredients="secret",
+        recipe="secret",
+        shopping_list="secret",
+        servings=1,
+        family_id=str(scoped_users["family_id"]),
+        owner_member_id=str(scoped_users["owner_member"]),
+        visibility="private",
+    )
+    family = models.Recipe(
+        title="Family",
+        ingredients="shared",
+        recipe="shared",
+        shopping_list="shared",
+        servings=1,
+        family_id=str(scoped_users["family_id"]),
+        owner_member_id=str(scoped_users["owner_member"]),
+        visibility="family",
+    )
+    member = models.FamilyMember(name="Kitchen member")
+    session.add_all([private, family, member])
+    await session.commit()
+    await session.refresh(private)
+    await session.refresh(family)
+    await session.refresh(member)
+    member.preferred_recipes.extend([private, family])
+    await session.commit()
+
+    peer_view = await kitchen_client.get(
+        f"/api/members/{member.id}", headers=_headers(scoped_users["peer"])
+    )
+    owner_view = await kitchen_client.get(
+        f"/api/members/{member.id}", headers=_headers(scoped_users["owner"])
+    )
+    assert peer_view.json()["preferred_recipe_ids"] == [family.id]
+    assert set(owner_view.json()["preferred_recipe_ids"]) == {private.id, family.id}
+
+    denied = await kitchen_client.post(
+        f"/api/members/{member.id}/disliked/{private.id}",
+        headers=_headers(scoped_users["peer"]),
+    )
+    assert denied.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_legacy_owner_edit_of_scoped_recipe_requires_if_match_and_keeps_scope(
+    kitchen_client, session, scoped_users, monkeypatch
+):
+    recipe = models.Recipe(
+        title="Scoped",
+        ingredients='[{"name":"water","quantity":"1","unit":"l"}]',
+        recipe='["Boil water"]',
+        shopping_list="",
+        servings=4,
+        family_id=str(scoped_users["family_id"]),
+        owner_member_id=str(scoped_users["owner_member"]),
+        visibility="private",
+        integration_categories='["Soup"]',
+    )
+    session.add(recipe)
+    await session.commit()
+    await session.refresh(recipe)
+    monkeypatch.setattr(recipes, "run_kbju_calculation", lambda *args: None)
+    monkeypatch.setattr(recipes.search_svc, "bg_index_recipe", lambda *args, **kwargs: None)
+    path = f"/api/recipes/{recipe.id}"
+    form = {
+        "title": "Scoped update",
+        "ingredients": "water 1 l\nsalt",
+        "recipe": "Boil water\nAdd salt",
+        "shopping_list": "water",
+        "servings": "4",
+        "freezer_friendly": "false",
+        "is_dietary": "false",
+        "scoped_categories": '["Soup", "Quick"]',
+    }
+
+    missing = await kitchen_client.put(path, data=form, headers=_headers(scoped_users["owner"]))
+    assert missing.status_code == 428
+    denied = await kitchen_client.put(
+        path, data=form, headers=_headers(scoped_users["peer"]) | {"If-Match": "1"}
+    )
+    assert denied.status_code == 404
+
+    updated = await kitchen_client.put(
+        path, data=form, headers=_headers(scoped_users["owner"]) | {"If-Match": "1"}
+    )
+    assert updated.status_code == 200
+    assert updated.json()["version"] == 2
+    assert updated.json()["visibility"] == "private"
+    assert updated.json()["categories"] == ["Soup", "Quick"]
+    assert updated.json()["ingredients"] == "water 1 l\nsalt"

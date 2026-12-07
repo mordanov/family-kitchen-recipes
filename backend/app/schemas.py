@@ -99,6 +99,7 @@ class RecipeMemberFeedbackOut(BaseModel):
 
 class RecipeOut(BaseModel):
     id: int
+    version: int = 1
     title: str
     categories: List[str] = []
     ingredients: str
@@ -120,6 +121,12 @@ class RecipeOut(BaseModel):
     fats: Optional[float] = None
     carbs: Optional[float] = None
     kbju_calculated: bool = False
+    visibility: Optional[Literal["private", "family"]] = None
+    owner_label: Optional[str] = None
+    can_edit: bool = True
+    can_delete: bool = True
+    source_url: Optional[str] = None
+    attribution: Optional[str] = None
     member_feedback: List[RecipeMemberFeedbackOut] = []
     created_at: datetime
     updated_at: datetime

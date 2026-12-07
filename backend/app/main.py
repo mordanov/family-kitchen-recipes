@@ -6,7 +6,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-import os
 
 logging.basicConfig(
     level=logging.INFO,
@@ -15,6 +14,7 @@ logging.basicConfig(
 )
 
 from app.api import auth, recipes, menus, members, directories
+from app.integrations.miveralta import recipes as miveralta_recipes
 from app.database import engine
 from app import models
 from app.services import search as search_svc
@@ -45,12 +45,15 @@ app.include_router(recipes.router, prefix="/api/recipes", tags=["recipes"])
 app.include_router(menus.router, prefix="/api/menus", tags=["menus"])
 app.include_router(members.router, prefix="/api/members", tags=["members"])
 app.include_router(directories.router, prefix="/api/directories", tags=["directories"])
+app.include_router(
+    miveralta_recipes.router,
+    prefix="/api/integrations/miveralta/v1/recipes",
+    tags=["Miveralta recipe integration v1"],
+)
 
-# Static files for uploaded images
-os.makedirs("/app/uploads", exist_ok=True)
-os.makedirs("/app/documents", exist_ok=True)
-app.mount("/uploads", StaticFiles(directory="/app/uploads"), name="uploads")
-app.mount("/documents", StaticFiles(directory="/app/documents"), name="documents")
+# Legacy static files remain available; scoped assets use authenticated recipe routes.
+app.mount("/uploads", StaticFiles(directory="/app/uploads", check_dir=False), name="uploads")
+app.mount("/documents", StaticFiles(directory="/app/documents", check_dir=False), name="documents")
 
 @app.get("/api/health")
 async def health():

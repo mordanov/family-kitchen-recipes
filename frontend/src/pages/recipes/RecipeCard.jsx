@@ -3,16 +3,20 @@ import React from 'react'
 import { Badge } from '../../components'
 import { cookingMethodLabel, getRecipeEmoji } from '../../utils'
 import { RecipeMemberFeedback } from './RecipeMemberFeedback'
+import { useRecipeImage } from './useRecipeImage'
 
 export function RecipeCard({ recipe, onOpen }) {
+  const imageSrc = useRecipeImage(recipe.image_path)
   return (
     <div className="recipe-card" onClick={() => onOpen(recipe)}>
       <div className="recipe-card-img">
-        {recipe.image_path ? <img src={recipe.image_path} alt={recipe.title} loading="lazy" /> : getRecipeEmoji(recipe.cooking_method)}
+        {imageSrc ? <img src={imageSrc} alt={recipe.title} loading="lazy" /> : getRecipeEmoji(recipe.cooking_method)}
       </div>
       <div className="recipe-card-body">
         <div className="recipe-card-title">{recipe.title}</div>
         <div className="recipe-card-meta">
+          {recipe.visibility ? <Badge>{recipe.visibility === 'private' ? 'Private' : 'Family'}</Badge> : null}
+          {recipe.owner_label ? <Badge>{recipe.owner_label}</Badge> : null}
           <Badge className="badge-primary">{cookingMethodLabel(recipe.cooking_method)}</Badge>
           <Badge>{recipe.servings} порц.</Badge>
           {Number.isFinite(recipe.cooking_time_minutes) ? <Badge>⏱ {recipe.cooking_time_minutes} мин</Badge> : null}

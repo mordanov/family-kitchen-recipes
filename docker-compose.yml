@@ -41,11 +41,14 @@ services:
       USER1_PASSWORD: ${USER1_PASSWORD}
       USER2_NAME: ${USER2_NAME}
       USER2_PASSWORD: ${USER2_PASSWORD}
+      MIVERALTA_SERVICE_TOKEN: ${MIVERALTA_SERVICE_TOKEN:-}
+      KITCHEN_PUBLIC_URL: ${KITCHEN_PUBLIC_URL:-}
       MEILISEARCH_URL: http://meilisearch:7700
       MEILISEARCH_KEY: ${MEILI_MASTER_KEY:-changeme-in-production}
     volumes:
       - uploads_data:/app/uploads
       - documents_data:/app/documents
+      - scoped_assets_data:/app/scoped-assets
     depends_on:
       db:
         condition: service_healthy
@@ -67,4 +70,5 @@ volumes:
   postgres_data:
   uploads_data:
   documents_data:
+  scoped_assets_data:
   meilisearch_data:

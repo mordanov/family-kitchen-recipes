@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { renderReact } from './helpers/renderReact'
 import { RecipeCard } from '../src/pages/recipes/RecipeCard'
 import { RecipeDetailModal } from '../src/pages/recipes/RecipeDetailModal'
+import { RecipeFormModal } from '../src/pages/recipes/RecipeFormModal'
 import { buildRecipeFormData, createEmptyRecipeForm } from '../src/pages/recipes/recipeForm'
 
 describe('Recipes React modules', () => {
@@ -124,6 +125,80 @@ describe('Recipes React modules', () => {
     expect(document.body.textContent).toContain('Собрать слои')
     expect(document.body.textContent).toContain('Пробный рецепт')
     expect(document.body.textContent).toContain('Скачать PDF')
+  })
+
+  it('shows scoped visibility and owner labels without changing legacy shared recipes', async () => {
+    await renderReact(React.createElement(RecipeCard, {
+      recipe: {
+        id: 21,
+        title: 'Family pasta',
+        visibility: 'family',
+        owner_label: 'Алиса',
+        categories: [],
+        member_feedback: [],
+      },
+      onOpen: () => {},
+    }))
+
+    expect(document.body.textContent).toContain('Family')
+    expect(document.body.textContent).toContain('Алиса')
+  })
+
+  it('hides edit and delete controls when the server denies owner capability', async () => {
+    await renderReact(React.createElement(RecipeDetailModal, {
+      recipe: {
+        id: 22,
+        title: 'Private soup',
+        visibility: 'private',
+        owner_label: 'Family member',
+        can_edit: false,
+        can_delete: false,
+        categories: [],
+        member_feedback: [],
+      },
+      onClose: () => {},
+      onEdit: () => {},
+      onDelete: () => {},
+    }))
+
+    expect(document.body.textContent).toContain('Private')
+    expect(document.body.textContent).toContain('Family member')
+    expect(document.body.textContent).not.toContain('Изменить')
+    expect(document.querySelector('.btn-danger')).toBeNull()
+  })
+
+  it('offers visibility choice only when editing a scoped recipe', async () => {
+    const form = createEmptyRecipeForm([], [])
+    form.visibility = 'family'
+    form.version = 3
+    await renderReact(React.createElement(RecipeFormModal, {
+      open: true,
+      form,
+      methods: [],
+      categories: [],
+      onClose: () => {},
+      onSave: () => {},
+      onChange: () => {},
+      onImageChange: () => {},
+      onDocumentChange: () => {},
+      onAddCategory: () => {},
+      onImageFromUrl: () => {},
+    }))
+
+    expect(document.querySelector('select[aria-label="Recipe visibility"]')).not.toBeNull()
+    expect(document.querySelector('input[aria-label="Recipe categories"]')).not.toBeNull()
+    expect(document.body.textContent).toContain('Family')
+  })
+
+  it('keeps scoped categories separate from the shared category directory', () => {
+    const form = createEmptyRecipeForm([], [])
+    form.visibility = 'private'
+    form.scoped_categories = ['Soup']
+    form.categories = []
+    const data = buildRecipeFormData(form)
+
+    expect(data.getAll('categories')).toEqual([])
+    expect(data.get('scoped_categories')).toBe('["Soup"]')
   })
 })
 

@@ -22,7 +22,11 @@ export const defaultRecipeForm = {
 export function buildRecipeFormData(form) {
   const fd = new FormData()
   fd.append('title', form.title.trim())
-  form.categories.forEach((categoryId) => fd.append('categories', categoryId))
+  if (form.visibility) {
+    fd.append('scoped_categories', JSON.stringify(form.scoped_categories || []))
+  } else {
+    form.categories.forEach((categoryId) => fd.append('categories', categoryId))
+  }
   fd.append('ingredients', form.ingredients.trim())
   fd.append('recipe', form.recipe.trim())
   fd.append('shopping_list', form.shopping_list.trim() || form.ingredients.trim())

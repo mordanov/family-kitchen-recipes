@@ -146,6 +146,36 @@ family-kitchen-recipes/
 - Дополнительная заметка (не влияет на КБЖУ)
 - Автоматический расчёт КБЖУ через OpenAI API (фон, до 3 попыток)
 
+### Miveralta recipe integration v1
+
+The service API is disabled unless `MIVERALTA_SERVICE_TOKEN` is configured.
+Every request uses `Authorization: Bearer <service-token>` and explicit
+`X-Miveralta-Family-ID` / `X-Miveralta-Member-ID` UUID headers. Provision each
+Assistant member mapping explicitly, using an existing Kitchen user ID:
+
+```bash
+cd backend
+.venv/bin/python scripts/provision_assistant_member.py \
+  --family-id <assistant-family-uuid> \
+  --member-id <assistant-member-uuid> \
+  --kitchen-user-id <kitchen-user-id>
+```
+
+Mappings never use usernames or display names. An absent mapping rejects the
+request. `private` recipes are owner-only; `family` recipes are readable by
+mapped members of their family and editable only by the owner. Existing
+unscoped recipes remain in the legacy shared catalog.
+
+The v1 endpoints are `POST /api/integrations/miveralta/v1/recipes`,
+`GET /api/integrations/miveralta/v1/recipes?q=&cursor=&limit=`,
+`GET /api/integrations/miveralta/v1/recipes/{recipe_id}`,
+`PATCH /api/integrations/miveralta/v1/recipes/{recipe_id}`, and
+`DELETE /api/integrations/miveralta/v1/recipes/{recipe_id}`. Create requires a
+UUID `Idempotency-Key`; edits and deletes require `If-Match` with the expected
+integer version. Set `KITCHEN_PUBLIC_URL` if responses need absolute canonical
+recipe URLs. Scoped images and PDFs are stored outside the legacy public static
+directories and served only after recipe authorization.
+
 ### Меню
 - Создание меню на 1–4 недели
 - Добавление блюд по неделям
