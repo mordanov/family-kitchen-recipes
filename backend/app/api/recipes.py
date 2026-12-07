@@ -59,6 +59,14 @@ def _remove_additional_material_file(material_path: Optional[str]) -> None:
         os.remove(old_material_path)
 
 
+def _remove_recipe_image_file(image_path: Optional[str]) -> None:
+    if not image_path:
+        return
+    old_image_path = "/app" + image_path
+    if os.path.exists(old_image_path):
+        os.remove(old_image_path)
+
+
 async def _save_pdf_upload(material: UploadFile, *, scoped: bool = False) -> tuple[str, str]:
     _validate_pdf_upload(material)
     original_name = _normalize_original_material_name(material.filename)
@@ -527,15 +535,20 @@ async def image_from_url(
     recipe, principal = await _load_legacy_recipe(db, recipe_id, _, owner_only=True)
     _check_scoped_if_match(recipe, if_match)
 
-    if recipe.image_path:
-        old_path = "/app" + recipe.image_path
-        if os.path.exists(old_path):
-            os.remove(old_path)
-
-    recipe.image_path = await _download_image_from_url(body.url, scoped=recipe.family_id is not None)
+    previous_image_path = recipe.image_path
+    replacement_image_path = await _download_image_from_url(
+        body.url, scoped=recipe.family_id is not None
+    )
+    recipe.image_path = replacement_image_path
     if recipe.family_id is not None:
         recipe.version += 1
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        _remove_recipe_image_file(replacement_image_path)
+        raise
+    _remove_recipe_image_file(previous_image_path)
     await db.refresh(recipe)
 
     feedback_by_recipe = await _collect_feedback_by_recipe(db)

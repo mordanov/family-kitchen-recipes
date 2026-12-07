@@ -166,6 +166,57 @@ async def test_scoped_image_and_pdf_assets_are_not_public_and_require_visibility
 
 
 @pytest.mark.asyncio
+async def test_failed_image_replacement_preserves_existing_scoped_asset(
+    kitchen_client, session, scoped_users, monkeypatch, tmp_path
+):
+    existing_file = tmp_path / "existing.png"
+    existing_file.write_bytes(b"current-image")
+    recipe = models.Recipe(
+        title="Scoped image",
+        ingredients="[]",
+        recipe="[]",
+        shopping_list="",
+        servings=4,
+        family_id=str(scoped_users["family_id"]),
+        owner_member_id=str(scoped_users["owner_member"]),
+        visibility="private",
+        version=1,
+        image_path="/scoped-assets/existing.png",
+    )
+    session.add(recipe)
+    await session.commit()
+    await session.refresh(recipe)
+
+    old_container_path = "/app/scoped-assets/existing.png"
+    real_exists = recipes.os.path.exists
+    real_remove = recipes.os.remove
+
+    def exists(path):
+        return True if path == old_container_path else real_exists(path)
+
+    def remove(path):
+        return real_remove(existing_file if path == old_container_path else path)
+
+    async def failed_download(url, *, scoped=False):
+        raise recipes.HTTPException(status_code=503, detail="Image download failed")
+
+    monkeypatch.setattr(recipes.os.path, "exists", exists)
+    monkeypatch.setattr(recipes.os, "remove", remove)
+    monkeypatch.setattr(recipes, "_download_image_from_url", failed_download)
+
+    response = await kitchen_client.post(
+        f"/api/recipes/{recipe.id}/image-from-url",
+        headers={**_headers(scoped_users["owner"]), "If-Match": "1"},
+        json={"url": "https://images.example/replacement.png"},
+    )
+
+    assert response.status_code == 503
+    assert existing_file.read_bytes() == b"current-image"
+    await session.refresh(recipe)
+    assert recipe.image_path == "/scoped-assets/existing.png"
+
+
+@pytest.mark.asyncio
 async def test_menu_projection_excludes_private_recipe_and_its_kbju_for_family_peer(
     kitchen_client, session, scoped_users
 ):

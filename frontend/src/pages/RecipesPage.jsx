@@ -267,7 +267,7 @@ export function RecipesPage({ active, toast }) {
   async function imageFromUrl(url) {
     try {
       const updated = await api.setImageFromUrl(form.id, url, form.version)
-      updateForm({ imagePreview: updated.image_path, imageUrl: '' })
+      updateForm({ imagePreview: updated.image_path, imageUrl: '', version: updated.version })
     } catch (error) {
       toast(`Ошибка загрузки изображения: ${error.message}`, 'error')
       throw error
