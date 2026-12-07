@@ -23,6 +23,7 @@ export function buildRecipeFormData(form) {
   const fd = new FormData()
   fd.append('title', form.title.trim())
   if (form.visibility) {
+    fd.append('visibility', form.visibility)
     fd.append('scoped_categories', JSON.stringify(form.scoped_categories || []))
   } else {
     form.categories.forEach((categoryId) => fd.append('categories', categoryId))

@@ -454,3 +454,53 @@ async def test_legacy_owner_edit_of_scoped_recipe_requires_if_match_and_keeps_sc
     assert updated.json()["visibility"] == "private"
     assert updated.json()["categories"] == ["Soup", "Quick"]
     assert updated.json()["ingredients"] == "water 1 l\nsalt"
+
+
+@pytest.mark.asyncio
+async def test_kitchen_scoped_visibility_changes_control_family_access(
+    kitchen_client, session, scoped_users, monkeypatch
+):
+    recipe = models.Recipe(
+        title="Scoped",
+        ingredients='[{"name":"water"}]',
+        recipe='["Boil water"]',
+        shopping_list="water",
+        servings=4,
+        family_id=str(scoped_users["family_id"]),
+        owner_member_id=str(scoped_users["owner_member"]),
+        visibility="private",
+    )
+    session.add(recipe)
+    await session.commit()
+    await session.refresh(recipe)
+    indexed = []
+    monkeypatch.setattr(recipes, "run_kbju_calculation", lambda *args: None)
+    monkeypatch.setattr(recipes.search_svc, "bg_index_recipe", lambda *args, **kwargs: indexed.append(kwargs))
+    path = f"/api/recipes/{recipe.id}"
+    form = {"title": "Scoped", "ingredients": "water", "recipe": "Boil water"}
+    owner_headers = _headers(scoped_users["owner"])
+    peer_headers = _headers(scoped_users["peer"])
+
+    invalid = await kitchen_client.put(
+        path, data={**form, "visibility": "public"}, headers=owner_headers | {"If-Match": "1"}
+    )
+    assert invalid.status_code == 422
+    assert (await kitchen_client.get(path, headers=peer_headers)).status_code == 404
+
+    changed = await kitchen_client.put(
+        path, data={**form, "visibility": "family"}, headers=owner_headers | {"If-Match": "1"}
+    )
+    assert changed.status_code == 200
+    assert changed.json()["visibility"] == "family"
+    assert changed.json()["version"] == 2
+    assert indexed[-1]["visibility"] == "family"
+    assert (await kitchen_client.get(path, headers=peer_headers)).status_code == 200
+
+    changed = await kitchen_client.put(
+        path, data={**form, "visibility": "private"}, headers=owner_headers | {"If-Match": "2"}
+    )
+    assert changed.status_code == 200
+    assert changed.json()["visibility"] == "private"
+    assert changed.json()["version"] == 3
+    assert indexed[-1]["visibility"] == "private"
+    assert (await kitchen_client.get(path, headers=peer_headers)).status_code == 404

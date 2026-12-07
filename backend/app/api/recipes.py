@@ -590,6 +590,7 @@ async def update_recipe(
     title: str = Form(...),
     categories: List[int] = Form(default=[]),
     scoped_categories: Optional[str] = Form(default=None),
+    visibility: Optional[str] = Form(default=None),
     ingredients: str = Form(default=""),
     recipe: str = Form(default=""),
     shopping_list: str = Form(default=""),
@@ -612,6 +613,11 @@ async def update_recipe(
         db, recipe_id, _, owner_only=True
     )
     _check_scoped_if_match(db_recipe, if_match)
+
+    if db_recipe.family_id is not None and visibility is not None:
+        if visibility not in ("private", "family"):
+            raise HTTPException(status_code=422, detail="Invalid recipe visibility")
+        db_recipe.visibility = visibility
 
     if db_recipe.family_id is None:
         category_objs = await _resolve_categories(db, categories)

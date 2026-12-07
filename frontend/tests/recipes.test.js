@@ -70,6 +70,7 @@ describe('Recipes React modules', () => {
     expect(submitted.get('cooking_time_minutes')).toBe('45')
     expect(submitted.get('freezer_friendly')).toBe('true')
     expect(submitted.getAll('categories')).toEqual(['1'])
+    expect(submitted.has('visibility')).toBe(false)
   })
 
   it('creates a clean default recipe form using the first method and category', () => {
@@ -199,6 +200,9 @@ describe('Recipes React modules', () => {
 
     expect(data.getAll('categories')).toEqual([])
     expect(data.get('scoped_categories')).toBe('["Soup"]')
+    expect(data.get('visibility')).toBe('private')
+    form.visibility = 'family'
+    expect(buildRecipeFormData(form).get('visibility')).toBe('family')
   })
 })
 
